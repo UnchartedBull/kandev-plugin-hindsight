@@ -3,11 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -22,6 +27,7 @@ type bankSettings struct {
 	Binding   *binding     `json:"binding"`
 	Banks     []bankOption `json:"banks"`
 	Truncated bool         `json:"truncated"`
+	Created   string       `json:"created,omitempty"`
 }
 
 /* HandleAction serves the admin-only Integrations page; Kandev verifies the workspace and administrator role. */
@@ -42,7 +48,7 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 	workspace := req.Context.WorkspaceID
 	switch req.ActionKey {
 	case "banks.get":
-		return p.bankSettings(ctx, eng, client, workspace)
+		return p.bankSettings(ctx, eng, client, workspace, "")
 	case "banks.set":
 		var input struct {
 			Bank    string `json:"bank"`
@@ -71,37 +77,43 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 		case p.wake <- struct{}{}:
 		default:
 		}
-		return p.bankSettings(ctx, eng, client, workspace)
+		return p.bankSettings(ctx, eng, client, workspace, "")
 	case "banks.create":
 		var input struct {
-			Bank string `json:"bank"`
+			Name string `json:"name"`
 		}
 		decoder := json.NewDecoder(bytes.NewReader(req.Body))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !identityPattern.MatchString(input.Bank) {
-			return actionError(http.StatusBadRequest, "bank IDs use letters, digits, dot, dash and underscore (up to 128)"), nil
+		name := ""
+		if decoder.Decode(&input) == nil && decoder.Decode(new(any)) == io.EOF {
+			name = strings.TrimSpace(input.Name)
 		}
-		matches, _, err := client.Banks(ctx, input.Bank)
-		if err != nil {
-			return actionError(http.StatusBadGateway, "Hindsight bank lookup failed"), nil
+		if name == "" || len(name) > 200 || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return actionError(http.StatusBadRequest, "give the bank a name of up to 200 characters"), nil
 		}
-		if containsBank(matches, input.Bank) {
-			return actionError(http.StatusConflict, "that bank already exists; choose it from the list"), nil
+		/*
+			Hindsight has no create-only call: PUT also rewrites an existing bank, and a lookup first would race.
+			A random ID makes the PUT land on an existing bank only with negligible probability.
+		*/
+		var suffix [8]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, errors.New("cannot generate bank ID")
 		}
-		if err := client.CreateBank(ctx, input.Bank); err != nil {
+		id := "kandev-" + hex.EncodeToString(suffix[:])
+		if err := client.CreateBank(ctx, id, name); err != nil {
 			return actionError(http.StatusBadGateway, "Hindsight did not create the bank"), nil
 		}
-		return p.bankSettings(ctx, eng, client, workspace)
+		return p.bankSettings(ctx, eng, client, workspace, id)
 	}
 	return actionError(http.StatusNotFound, "unknown action"), nil
 }
 
-func (p *hindsightPlugin) bankSettings(ctx context.Context, eng *engine, client *hindsightClient, workspace string) (*pluginsdk.PluginActionResponse, error) {
+func (p *hindsightPlugin) bankSettings(ctx context.Context, eng *engine, client *hindsightClient, workspace, created string) (*pluginsdk.PluginActionResponse, error) {
 	banks, truncated, err := client.Banks(ctx, "")
 	if err != nil {
 		return actionError(http.StatusBadGateway, "Hindsight bank list unavailable"), nil
 	}
-	settings := bankSettings{Banks: make([]bankOption, 0, len(banks)), Truncated: truncated}
+	settings := bankSettings{Banks: make([]bankOption, 0, len(banks)), Truncated: truncated, Created: created}
 	if b, ok := eng.bindings.get(workspace); ok {
 		settings.Binding = &b
 	}

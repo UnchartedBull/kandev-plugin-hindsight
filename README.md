@@ -95,9 +95,10 @@ In **Settings → Plugins → Hindsight Task Memory**, configure:
 
 Then bind workspaces in **Settings → Integrations → Hindsight**. Kandev's workspace
 selector picks the workspace; the page lists the banks visible to the writer key
-and saves through the native Save bar. **Create bank** makes a new bank with
-Hindsight's default settings (it refuses an existing ID rather than overwriting
-it), and **Test connection** checks the stored settings, the Hindsight URL and
+and saves through the native Save bar. **Create bank** takes a display name and
+creates a bank with Hindsight's default settings under a random `kandev-<16 hex>`
+ID. Hindsight has no create-only call (its PUT also updates), so a random ID, not
+a lookup, keeps it from rewriting an existing bank. **Test connection** checks the stored settings, the Hindsight URL and
 API key (including retain-replay support) and that the plugin reaches its own
 Kandev webhook with the viewer PAT. Only Kandev administrators can use the page.
 Each workspace needs its own bank, and unbound or disabled workspaces are neither

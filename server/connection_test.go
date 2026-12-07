@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kdlbs/kandev/pluginsdk"
@@ -104,34 +107,57 @@ func TestWebhookProbeDoesNoWork(t *testing.T) {
 	}
 }
 
-func TestCreateBankRefusesExistingAndCreatesNew(t *testing.T) {
+func TestConcurrentBankCreationNeverTargetsAnExistingBank(t *testing.T) {
 	eng, _, _ := engineFixture(t)
-	created := ""
+	var mu sync.Mutex
+	puts := map[string]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPut && r.URL.EscapedPath() == "/gateway%2Ftenant/v1/default/banks/fresh":
-			created = "fresh"
-			fmt.Fprint(w, `{"bank_id":"fresh"}`)
-		case r.Method == http.MethodGet:
-			banks := `{"bank_id":"bank"}`
-			if created != "" {
-				banks += `,{"bank_id":"fresh"}`
+		switch r.Method {
+		case http.MethodPut:
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
 			}
-			fmt.Fprintf(w, `{"banks":[%s],"total":2,"limit":1000,"offset":0}`, banks)
+			mu.Lock()
+			puts[r.URL.EscapedPath()] = body["name"]
+			mu.Unlock()
+			fmt.Fprint(w, `{}`)
+		case http.MethodGet:
+			fmt.Fprint(w, `{"banks":[{"bank_id":"bank"}],"total":1,"limit":1000,"offset":0}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
 	}))
 	defer server.Close()
 	p := &hindsightPlugin{engine: eng, client: testHindsightClient(t, server)}
-	if status, _ := invoke(t, p, "banks.create", `{"bank":"bank"}`); status != http.StatusConflict || created != "" {
-		t.Fatalf("existing bank was overwritten: %d", status)
+	for _, body := range []string{`{"name":""}`, `{"name":"tab\there"}`, `{"bank":"bank"}`} {
+		if status, _ := invoke(t, p, "banks.create", body); status != http.StatusBadRequest {
+			t.Fatalf("%s status %d", body, status)
+		}
 	}
-	if status, _ := invoke(t, p, "banks.create", `{"bank":"../x"}`); status != http.StatusBadRequest {
-		t.Fatalf("unsafe bank ID status %d", status)
+	const n = 8
+	created := make([]string, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := p.HandleAction(context.Background(), &pluginsdk.PluginActionRequest{ActionKey: "banks.create", Context: pluginsdk.VerifiedActionContext{WorkspaceID: "workspace"}, Body: []byte(`{"name":" Same name "}`)})
+			var out struct{ Created string }
+			if err != nil || json.Unmarshal(resp.Body, &out) != nil {
+				t.Error(err)
+			}
+			created[i] = out.Created
+		}()
 	}
-	status, out := invoke(t, p, "banks.create", `{"bank":"fresh"}`)
-	if status != http.StatusOK || created != "fresh" || len(out["banks"].([]any)) != 2 {
-		t.Fatalf("create = %d %v", status, out)
+	wg.Wait()
+	if len(puts) != n {
+		t.Fatalf("concurrent creates collided or were lost: %v", puts)
+	}
+	idPattern := regexp.MustCompile(`^kandev-[0-9a-f]{16}$`)
+	for _, id := range created {
+		if !idPattern.MatchString(id) || puts["/gateway%2Ftenant/v1/default/banks/"+id] != "Same name" {
+			t.Fatalf("created %q not written as its own bank: %v", id, puts)
+		}
 	}
 }

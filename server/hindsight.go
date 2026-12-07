@@ -229,10 +229,10 @@ func (c *hindsightClient) Banks(ctx context.Context, q string) (banks []bankInfo
 	return response.Banks, response.Total > len(response.Banks), nil
 }
 
-/* CreateBank creates a bank with default settings; the caller must check it does not exist, since PUT also updates. */
-func (c *hindsightClient) CreateBank(ctx context.Context, id string) error {
+/* CreateBank creates or updates; callers must pass a fresh ID because Hindsight has no create-only bank call. */
+func (c *hindsightClient) CreateBank(ctx context.Context, id, name string) error {
 	var response map[string]any
-	return c.request(ctx, http.MethodPut, c.endpoint(id, ""), map[string]string{}, &response)
+	return c.request(ctx, http.MethodPut, c.endpoint(id, ""), map[string]string{"name": name}, &response)
 }
 
 func validOperationUUID(id string) bool {

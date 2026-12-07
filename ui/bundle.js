@@ -28,7 +28,7 @@
       check_settings: "Plugin settings",
       check_hindsight: "Hindsight URL and API key",
       check_kandev: "Kandev URL and viewer PAT",
-      newBankId: "New bank ID",
+      newBankName: "New bank name",
       createBank: "Create bank",
       createFailed: "Could not create the bank.",
     },
@@ -105,19 +105,19 @@
 
     function CreateBank(props) {
       var t = host.i18n.useTranslation().t;
-      var idState = React.useState("");
-      var id = idState[0];
-      var setId = idState[1];
+      var nameState = React.useState("");
+      var name = nameState[0];
+      var setName = nameState[1];
       var statusState = React.useState(null);
       var status = statusState[0];
       var setStatus = statusState[1];
       function create() {
         setStatus({ busy: true });
-        host.api.invokeAction("banks.create", { workspaceId: props.workspaceId, body: { bank: id } }).then(
+        host.api.invokeAction("banks.create", { workspaceId: props.workspaceId, body: { name: name.trim() } }).then(
           function (settings) {
             setStatus(null);
-            setId("");
-            props.onCreated(settings, id);
+            setName("");
+            props.onCreated(settings);
           },
           function (error) {
             setStatus({ error: errorKey(error) ? t(errorKey(error)) : error.message || t("createFailed") });
@@ -131,14 +131,14 @@
           "div",
           { className: "flex items-center gap-2" },
           h(ui.Input, {
-            "aria-label": t("newBankId"),
-            placeholder: t("newBankId"),
-            value: id,
+            "aria-label": t("newBankName"),
+            placeholder: t("newBankName"),
+            value: name,
             onChange: function (event) {
-              setId(event.target.value.trim());
+              setName(event.target.value);
             },
           }),
-          h(ui.Button, { variant: "outline", size: "sm", disabled: id === "" || !!(status && status.busy), onClick: create }, t("createBank")),
+          h(ui.Button, { variant: "outline", size: "sm", disabled: name.trim() === "" || !!(status && status.busy), onClick: create }, t("createBank")),
         ),
         status && status.error ? h("p", { className: "text-sm text-destructive" }, status.error) : null,
       );
@@ -276,9 +276,9 @@
           ? null
           : h(CreateBank, {
               workspaceId: workspaceId,
-              onCreated: function (created, id) {
+              onCreated: function (created) {
                 apply(created);
-                setDraft(id);
+                setDraft(created.created);
               },
             }),
         h(ConnectionTest, { workspaceId: workspaceId }),
