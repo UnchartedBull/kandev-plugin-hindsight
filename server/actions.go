@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -27,6 +28,10 @@ type bankSettings struct {
 func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginActionRequest) (*pluginsdk.PluginActionResponse, error) {
 	if req == nil || req.Context.WorkspaceID == "" {
 		return actionError(http.StatusBadRequest, "workspace is required"), nil
+	}
+	/* Runs from the stored settings, so it also explains why the plugin is not configured. */
+	if req.ActionKey == "connection.test" {
+		return p.testConnection(ctx), nil
 	}
 	p.mu.RLock()
 	eng, client := p.engine, p.client
@@ -67,6 +72,26 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 		default:
 		}
 		return p.bankSettings(ctx, eng, client, workspace)
+	case "banks.create":
+		var input struct {
+			Bank string `json:"bank"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(req.Body))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !identityPattern.MatchString(input.Bank) {
+			return actionError(http.StatusBadRequest, "bank IDs use letters, digits, dot, dash and underscore (up to 128)"), nil
+		}
+		matches, _, err := client.Banks(ctx, input.Bank)
+		if err != nil {
+			return actionError(http.StatusBadGateway, "Hindsight bank lookup failed"), nil
+		}
+		if containsBank(matches, input.Bank) {
+			return actionError(http.StatusConflict, "that bank already exists; choose it from the list"), nil
+		}
+		if err := client.CreateBank(ctx, input.Bank); err != nil {
+			return actionError(http.StatusBadGateway, "Hindsight did not create the bank"), nil
+		}
+		return p.bankSettings(ctx, eng, client, workspace)
 	}
 	return actionError(http.StatusNotFound, "unknown action"), nil
 }
@@ -105,4 +130,63 @@ func containsBank(banks []bankInfo, id string) bool {
 func actionError(status int, message string) *pluginsdk.PluginActionResponse {
 	body, _ := json.Marshal(map[string]string{"error": message})
 	return &pluginsdk.PluginActionResponse{Status: status, Body: body, Headers: map[string]string{"Content-Type": "application/json"}}
+}
+
+type connectionCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func (p *hindsightPlugin) testConnection(ctx context.Context) *pluginsdk.PluginActionResponse {
+	checks := []connectionCheck{{Name: "settings"}}
+	reply := func() *pluginsdk.PluginActionResponse {
+		body, _ := json.Marshal(map[string]any{"checks": checks})
+		return &pluginsdk.PluginActionResponse{Body: body, Headers: map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"}}
+	}
+	host := p.Host()
+	if host == nil {
+		checks[0].Detail = "the plugin is not connected to Kandev yet"
+		return reply()
+	}
+	values, err := host.GetConfig(ctx)
+	if err == nil {
+		var cfg config
+		if cfg, err = parseConfig(values); err == nil {
+			checks[0].OK = true
+			checks = append(checks, connectionCheck{Name: "hindsight"}, connectionCheck{Name: "kandev"})
+			/* Both probes share the 15 s action deadline, so run them side by side. */
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() { defer wg.Done(); checks[1] = result("hindsight", probeHindsight(ctx, cfg)) }()
+			go func() { defer wg.Done(); checks[2] = result("kandev", probeKandev(ctx, cfg)) }()
+			wg.Wait()
+			return reply()
+		}
+	}
+	checks[0].Detail = err.Error()
+	return reply()
+}
+
+func probeHindsight(ctx context.Context, cfg config) error {
+	client, err := newHindsightClient(cfg)
+	if err != nil {
+		return err
+	}
+	if _, _, err := client.Banks(ctx, ""); err != nil {
+		var status statusError
+		if errors.As(err, &status) && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+			return errors.New("Hindsight rejected the API key")
+		}
+		return err
+	}
+	/* Export depends on idempotent retain replay; an older Hindsight would fail every archive. */
+	return client.VerifyReplaySupport(ctx)
+}
+
+func result(name string, err error) connectionCheck {
+	if err != nil {
+		return connectionCheck{Name: name, Detail: err.Error()}
+	}
+	return connectionCheck{Name: name, OK: true}
 }

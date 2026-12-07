@@ -17,16 +17,18 @@ function load() {
   return registered;
 }
 
-// One component instance: hooks keep state across renders, effects run once per dependency change.
+// Hooks keep state per component function across renders; effects run once per dependency change.
 function runtime() {
-  const slots = [];
+  const states = new Map();
+  let slots = [];
   let cursor = 0;
   let pending = [];
   const React = {
     useState(initial) {
       const i = cursor++;
-      if (!(i in slots)) slots[i] = initial;
-      return [slots[i], (next) => (slots[i] = typeof next === "function" ? next(slots[i]) : next)];
+      const own = slots;
+      if (!(i in own)) own[i] = initial;
+      return [own[i], (next) => (own[i] = typeof next === "function" ? next(own[i]) : next)];
     },
     useCallback(fn) {
       return fn;
@@ -45,6 +47,8 @@ function runtime() {
     React,
     jsx,
     render(component, props) {
+      if (!states.has(component)) states.set(component, []);
+      slots = states.get(component);
       cursor = 0;
       const tree = component(props);
       const effects = pending;
@@ -56,8 +60,9 @@ function runtime() {
 }
 
 function find(tree, type) {
+  if (Array.isArray(tree)) return tree.map((child) => find(child, type)).find(Boolean) || null;
   if (!tree || typeof tree !== "object") return null;
-  if (tree.type === type) return tree;
+  if (tree.type === type || (typeof tree.type === "function" && tree.type.name === type)) return tree;
   for (const child of tree.children || []) {
     const hit = find(child, type);
     if (hit) return hit;
@@ -77,7 +82,7 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
   let contributor;
   const enabled = [];
   const ui = {};
-  for (const name of ["Alert", "Button", "Label", "Combobox", "IntegrationEnabledControl", "WorkspaceScopedSection"]) ui[name] = name;
+  for (const name of ["Alert", "Button", "Input", "Label", "Combobox", "IntegrationEnabledControl", "WorkspaceScopedSection"]) ui[name] = name;
   const host = {
     React: rt.React,
     jsx: rt.jsx,
@@ -88,6 +93,9 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
     api: {
       invokeAction(key, input) {
         calls.push([key, input]);
+        if (key === "connection.test") {
+          return Promise.resolve({ checks: [{ name: "hindsight", ok: false, detail: "Hindsight rejected the API key" }] });
+        }
         const binding = key === "banks.set" ? { bank: input.body.bank, enabled: input.body.enabled, exported: false } : null;
         return Promise.resolve({
           binding,
@@ -138,6 +146,21 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
   assert.equal(contributor.isDirty, false);
   assert.ok(find(tree, "IntegrationEnabledControl"), "enable control appears once bound");
   assert.deepEqual(enabled.at(-1), ["hindsight", "ws-1", true]);
+
+  const creator = find(tree, "CreateBank");
+  const renderCreator = () => rt.render(creator.type, creator.props);
+  find(renderCreator(), "Input").props.onChange({ target: { value: " fresh " } });
+  find(renderCreator(), "Button").props.onClick();
+  await tick();
+  assert.deepEqual(plain(calls.at(-1)), ["banks.create", { workspaceId: "ws-1", body: { bank: "fresh" } }]);
+  assert.equal(find(render(), "Combobox").props.value, "fresh", "a created bank becomes the unsaved choice");
+  assert.equal(contributor.isDirty, true);
+
+  const tester = find(render(), "ConnectionTest");
+  find(rt.render(tester.type, tester.props), "Button").props.onClick();
+  await tick();
+  const item = find(rt.render(tester.type, tester.props), "li");
+  assert.equal(item.children[0], "✗ check_hindsight: Hindsight rejected the API key");
 });
 
 test("shows an administrator notice when the action is forbidden", async () => {

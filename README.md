@@ -85,28 +85,31 @@ In **Settings → Plugins → Hindsight Task Memory**, configure:
 
 | Field | Meaning |
 | --- | --- |
-| `instance_id` | Stable, non-secret identity for this Kandev installation. |
+| `instance_id` | Non-secret identity, unique per Kandev installation and never changed: it is part of every Hindsight document ID. A restored copy sharing the same banks needs a different ID. There is deliberately no default. |
 | `kandev_url` | Kandev base URL reachable from the plugin, including a proxy prefix if needed. |
 | `kandev_pat` | Dedicated viewer account PAT; required only when Kandev authentication is enabled. Stored as secret configuration. |
 | `hindsight_url` | Private Hindsight API base URL. |
 | `api_key` | Hindsight writer key; stored as secret configuration. |
 | `interval_seconds` | Scan interval, default 300; task events wake scans sooner. |
-| `allow_insecure_http` | Default false. Enable only for an explicitly trusted private HTTP connection. |
+| `allow_insecure_http` | Advanced, default false. Plain HTTP to `localhost`/loopback is always allowed; enable this only for a trusted private network host. |
 
 Then bind workspaces in **Settings → Integrations → Hindsight**. Kandev's workspace
 selector picks the workspace; the page lists the banks visible to the writer key
-(create banks in Hindsight first) and saves through the native Save bar. Only
-Kandev administrators can read or change bindings. Each workspace needs its own
-bank, and unbound or disabled workspaces are neither exported nor recalled.
-A binding can be changed until the workspace's first export; after that its bank
-is fixed because synchronization records are bound to it, and only the enable
-switch stays editable.
+and saves through the native Save bar. **Create bank** makes a new bank with
+Hindsight's default settings (it refuses an existing ID rather than overwriting
+it), and **Test connection** checks the stored settings, the Hindsight URL and
+API key (including retain-replay support) and that the plugin reaches its own
+Kandev webhook with the viewer PAT. Only Kandev administrators can use the page.
+Each workspace needs its own bank, and unbound or disabled workspaces are neither
+exported nor recalled. A binding can be changed until the workspace's first
+export; after that its bank is fixed because synchronization records are bound to
+it, and only the enable switch stays editable.
 
 Upgrading from 0.1.0 imports the old `banks` configuration once, as already
 exported bindings; the old field is ignored afterwards. The upgrade adds admin
 actions and a UI bundle, so review the plugin's capability approval again.
 
-Create/configure the memory banks for the intended shared audience. Keep this bank
+Configure banks for the intended shared audience (mission, dispositions) in Hindsight. Keep this bank
 separate from unrelated personal/OMP memories. Hindsight/PostgreSQL and small local
 retrieval models belong on the agent box; its memory LLM can use the NAS Qwen
 endpoint. Gemma is not required. This repository does not deploy those services.

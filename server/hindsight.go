@@ -42,8 +42,8 @@ func newHindsightClient(cfg config) (*hindsightClient, error) {
 	if err != nil || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(cfg.HindsightURL, "#") {
 		return nil, errors.New("invalid Hindsight URL: require an absolute URL without credentials, query, or fragment")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && cfg.AllowInsecureHTTP) {
-		return nil, errors.New("Hindsight requires HTTPS; HTTP requires allow_insecure_http")
+	if u.Scheme != "https" && !(u.Scheme == "http" && plainHTTPAllowed(u, cfg)) {
+		return nil, errors.New("Hindsight requires HTTPS; HTTP to a non-loopback host requires allow_insecure_http")
 	}
 	if strings.ContainsAny(cfg.APIKey, "\r\n") {
 		return nil, errors.New("invalid Hindsight API key")
@@ -227,6 +227,12 @@ func (c *hindsightClient) Banks(ctx context.Context, q string) (banks []bankInfo
 		return nil, false, err
 	}
 	return response.Banks, response.Total > len(response.Banks), nil
+}
+
+/* CreateBank creates a bank with default settings; the caller must check it does not exist, since PUT also updates. */
+func (c *hindsightClient) CreateBank(ctx context.Context, id string) error {
+	var response map[string]any
+	return c.request(ctx, http.MethodPut, c.endpoint(id, ""), map[string]string{}, &response)
 }
 
 func validOperationUUID(id string) bool {

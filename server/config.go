@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -47,9 +48,18 @@ func parseConfig(values map[string]any) (config, error) {
 		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || u.Opaque != "" || (u.Scheme != "https" && u.Scheme != "http") {
 			return cfg, errors.New("service URLs must be absolute HTTP(S) URLs without credentials, queries or fragments")
 		}
-		if u.Scheme == "http" && !cfg.AllowInsecureHTTP {
-			return cfg, errors.New("HTTP requires explicit allow_insecure_http on a trusted private connection")
+		if u.Scheme == "http" && !plainHTTPAllowed(u, cfg) {
+			return cfg, errors.New("HTTP to a non-loopback host requires explicit allow_insecure_http on a trusted private connection")
 		}
 	}
 	return cfg, nil
+}
+
+/* Loopback traffic never leaves the host, so plain HTTP there needs no opt-in. */
+func plainHTTPAllowed(u *url.URL, cfg config) bool {
+	if cfg.AllowInsecureHTTP || strings.EqualFold(u.Hostname(), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsLoopback()
 }

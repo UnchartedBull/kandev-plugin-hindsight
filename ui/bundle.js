@@ -23,6 +23,14 @@
       unavailable: "Hindsight is unreachable. Check the URL and API key in the plugin settings.",
       saveFailed: "Could not save the memory bank.",
       retry: "Retry",
+      testConnection: "Test connection",
+      testing: "Testing…",
+      check_settings: "Plugin settings",
+      check_hindsight: "Hindsight URL and API key",
+      check_kandev: "Kandev URL and viewer PAT",
+      newBankId: "New bank ID",
+      createBank: "Create bank",
+      createFailed: "Could not create the bank.",
     },
   };
 
@@ -58,6 +66,83 @@
     var h = host.jsx;
     var React = host.React;
     var ui = host.ui;
+
+    function ConnectionTest(props) {
+      var t = host.i18n.useTranslation().t;
+      var state = React.useState(null);
+      var result = state[0];
+      var setResult = state[1];
+      function run() {
+        setResult({ running: true });
+        host.api.invokeAction("connection.test", { workspaceId: props.workspaceId }).then(
+          function (reply) {
+            setResult({ checks: reply.checks });
+          },
+          function (error) {
+            setResult({ checks: [{ name: "settings", ok: false, detail: t(errorKey(error) || "unavailable") }] });
+          },
+        );
+      }
+      return h(
+        "div",
+        { className: "space-y-2" },
+        h(ui.Button, { variant: "outline", size: "sm", disabled: !!(result && result.running), onClick: run }, t(result && result.running ? "testing" : "testConnection")),
+        result && result.checks
+          ? h(
+              "ul",
+              { className: "space-y-1 text-sm" },
+              result.checks.map(function (check) {
+                return h(
+                  "li",
+                  { key: check.name, className: check.ok ? "text-muted-foreground" : "text-destructive" },
+                  (check.ok ? "✓ " : "✗ ") + t("check_" + check.name) + (check.detail ? ": " + check.detail : ""),
+                );
+              }),
+            )
+          : null,
+      );
+    }
+
+    function CreateBank(props) {
+      var t = host.i18n.useTranslation().t;
+      var idState = React.useState("");
+      var id = idState[0];
+      var setId = idState[1];
+      var statusState = React.useState(null);
+      var status = statusState[0];
+      var setStatus = statusState[1];
+      function create() {
+        setStatus({ busy: true });
+        host.api.invokeAction("banks.create", { workspaceId: props.workspaceId, body: { bank: id } }).then(
+          function (settings) {
+            setStatus(null);
+            setId("");
+            props.onCreated(settings, id);
+          },
+          function (error) {
+            setStatus({ error: errorKey(error) ? t(errorKey(error)) : error.message || t("createFailed") });
+          },
+        );
+      }
+      return h(
+        "div",
+        { className: "space-y-2" },
+        h(
+          "div",
+          { className: "flex items-center gap-2" },
+          h(ui.Input, {
+            "aria-label": t("newBankId"),
+            placeholder: t("newBankId"),
+            value: id,
+            onChange: function (event) {
+              setId(event.target.value.trim());
+            },
+          }),
+          h(ui.Button, { variant: "outline", size: "sm", disabled: id === "" || !!(status && status.busy), onClick: create }, t("createBank")),
+        ),
+        status && status.error ? h("p", { className: "text-sm text-destructive" }, status.error) : null,
+      );
+    }
 
     function BankBinding(props) {
       var workspaceId = props.workspaceId;
@@ -145,6 +230,7 @@
           key === "adminOnly"
             ? null
             : h(ui.Button, { variant: "outline", size: "sm", onClick: function () { load(); } }, t("retry")),
+          key === "adminOnly" ? null : h(ConnectionTest, { workspaceId: workspaceId }),
         );
       }
 
@@ -186,6 +272,16 @@
         view.saveError
           ? h(ui.Alert, { variant: "destructive" }, saveKey ? t(saveKey) : (view.saveError.message || t("saveFailed")))
           : null,
+        locked
+          ? null
+          : h(CreateBank, {
+              workspaceId: workspaceId,
+              onCreated: function (created, id) {
+                apply(created);
+                setDraft(id);
+              },
+            }),
+        h(ConnectionTest, { workspaceId: workspaceId }),
       );
     }
 
