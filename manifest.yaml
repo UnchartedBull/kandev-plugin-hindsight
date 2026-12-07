@@ -1,0 +1,82 @@
+id: kandev-plugin-hindsight
+api_version: 2
+version: 0.1.0
+display_name: Hindsight Task Memory
+description: Evidence-linked archive ingestion and scoped task recall.
+author: UnchartedBull
+categories: [connector]
+repo_url: https://github.com/UnchartedBull/kandev-plugin-hindsight
+min_kandev_version: "0.107.0"
+
+runtime:
+  type: binary
+  executables:
+    linux-amd64: server/plugin-linux-amd64
+    darwin-arm64: server/plugin-darwin-arm64
+
+capabilities:
+  events: [task.updated, task.state_changed, task.moved]
+  api_read: [tasks, sessions, messages, workflows]
+
+webhooks:
+  - key: reconcile
+    method: POST
+    access: authenticated
+    max_body_bytes: 1024
+
+agent_tools:
+  - name: recall
+    description: Recall historical task decisions and failures. Verify current source state before acting.
+    surfaces: [kanban-task, office-task]
+    input_schema:
+      type: object
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      required: [query]
+      additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+
+config_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    instance_id:
+      type: string
+      title: Stable Kandev instance ID
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+    kandev_url:
+      type: string
+      title: Kandev base URL reachable from the plugin
+    kandev_pat:
+      type: string
+      secret: true
+      title: Dedicated workspace-viewer account PAT (required only when Kandev authentication is enabled)
+    hindsight_url:
+      type: string
+      title: Hindsight API base URL
+    api_key:
+      type: string
+      secret: true
+      title: Private Hindsight writer API key
+    banks:
+      type: object
+      title: Authorized workspace ID to dedicated bank ID mapping
+      minProperties: 1
+      additionalProperties:
+        type: string
+    interval_seconds:
+      type: integer
+      default: 300
+      minimum: 10
+      maximum: 86400
+    allow_insecure_http:
+      type: boolean
+      default: false
+      title: Explicitly permit HTTP on a trusted private connection
+  required: [instance_id, kandev_url, hindsight_url, api_key, banks]
