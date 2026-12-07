@@ -117,3 +117,33 @@ func TestRecallChecksGrantsBeforeQueryingHindsight(t *testing.T) {
 		t.Fatalf("recall without grants reached Hindsight: %v, %d", err, recalls)
 	}
 }
+
+func TestRelatedMemoryQueryIsRedactedBeforeLeavingKandev(t *testing.T) {
+	eng, _, _ := engineFixture(t)
+	src, queries, _ := sourceFixture(t)
+	src.bindings = eng.bindings
+	src.cfg.APIKey, src.cfg.KandevPAT = "configured-writer-key", "configured-viewer-pat"
+	queries.task.Task.Description = "Use configured-writer-key and configured-viewer-pat.\n<thinking>private-reasoning</thinking>\n-----BEGIN RSA PRIVATE KEY-----\nkey-material\n-----END RSA PRIVATE KEY-----\nKeep the hallway sensor."
+	var sent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body recallRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		sent = body.Query
+		fmt.Fprint(w, `{"results":[]}`)
+	}))
+	defer server.Close()
+	p := &hindsightPlugin{engine: eng, client: testHindsightClient(t, server), source: src}
+	if status, _ := act(t, p, "status.task", "task", `{"related":true}`); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	for _, secret := range []string{"configured-writer-key", "configured-viewer-pat", "private-reasoning", "key-material"} {
+		if strings.Contains(sent, secret) {
+			t.Fatalf("recall query leaked %q: %q", secret, sent)
+		}
+	}
+	if !strings.Contains(sent, "Keep the hallway sensor.") {
+		t.Fatalf("redaction dropped the visible text: %q", sent)
+	}
+}

@@ -279,7 +279,8 @@ func (p *hindsightPlugin) taskStatusAction(ctx context.Context, eng *engine, wor
 	if !related {
 		return jsonAction(out), nil
 	}
-	query := strings.TrimSpace(t.Task.Title + "\n" + t.Task.Description)
+	/* The query leaves Kandev like an export does, so it gets the same redaction before truncation. */
+	query := strings.TrimSpace(sanitizeTextSecrets(t.Task.Title+"\n"+t.Task.Description, src.cfg.APIKey, src.cfg.KandevPAT))
 	if runes := []rune(query); len(runes) > 1000 {
 		query = string(runes[:1000])
 	}
