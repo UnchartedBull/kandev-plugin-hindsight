@@ -37,7 +37,9 @@ Give your Kandev agents a memory. This plugin copies archived Kandev tasks
    | *Advanced:* Allow plain HTTP | Only for a trusted private network host; secrets travel unencrypted. |
 
 4. Open **Settings → Integrations → Hindsight**, pick a workspace, then pick or
-   create a bank and save. Only Kandev administrators can use this page.
+   create a bank and save. **Test connection** there checks the settings, the
+   Hindsight key and that the plugin can reach Kandev with the PAT. Only Kandev
+   administrators can use this page.
 
 ## Status in the top bar
 
@@ -45,9 +47,8 @@ Once a workspace has a bank, a 🧠 chip appears next to Kandev's CPU indicator.
 
 - **Board and task lists:** the dot turns amber or red when tasks are retrying or
   failing. The popup shows export counts, the last scan, a **Scan now** button and
-  the tasks that need attention. Administrators can also run **Test connection**
-  there: it checks the settings, the Hindsight key and that the plugin can reach
-  Kandev with the PAT.
+  the tasks that need attention, and refreshes every few seconds while open.
+  Administrators can run **Test connection** there too.
 - **Task view:** the popup shows this task's export state and, when opened,
   related memories from earlier tasks (one Hindsight recall per opening).
 

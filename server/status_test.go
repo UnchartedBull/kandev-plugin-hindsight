@@ -147,3 +147,27 @@ func TestRelatedMemoryQueryIsRedactedBeforeLeavingKandev(t *testing.T) {
 		t.Fatalf("redaction dropped the visible text: %q", sent)
 	}
 }
+
+func TestProblemListBudgetIsNotReportedAsHidden(t *testing.T) {
+	p, eng, _ := statusPlugin(t)
+	for i := range 60 {
+		eng.note("workspace", fmt.Sprintf("a%02d", i), errors.New("unreadable failure"))
+	}
+	eng.note("workspace", "task", errors.New("readable failure"))
+	_, out := act(t, p, "status.workspace", "", "")
+	if out["hidden"] != 50.0 || out["more"] != 11.0 || len(out["problems"].([]any)) != 0 {
+		t.Fatalf("check budget mislabelled as access denial: hidden=%v more=%v problems=%v", out["hidden"], out["more"], out["problems"])
+	}
+}
+
+func TestTaskStatusSurvivesRecallOutage(t *testing.T) {
+	p, eng, _ := statusPlugin(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer server.Close()
+	p.client = testHindsightClient(t, server)
+	eng.note("workspace", "task", errors.New("HTTP 422 from Hindsight"))
+	status, out := act(t, p, "status.task", "task", `{"related":true}`)
+	if status != http.StatusOK || out["recall_error"] != true || out["error"] != "HTTP 422 from Hindsight" || out["task"] == nil {
+		t.Fatalf("recall outage hid the local task status: %d %v", status, out)
+	}
+}

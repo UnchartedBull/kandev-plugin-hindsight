@@ -156,6 +156,7 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
   assert.deepEqual(plain(calls.at(-1)), ["banks.create", { workspaceId: "ws-1", body: { bank: "homelab-memory" } }]);
   assert.equal(find(render(), "Combobox").props.value, "homelab-memory", "a created bank becomes the unsaved choice");
   assert.equal(contributor.isDirty, true);
+  assert.ok(find(render(), "ConnectionTest"), "settings keep Test connection for setup diagnostics");
 });
 
 test("shows an administrator notice when the action is forbidden", async () => {
@@ -287,4 +288,51 @@ test("task chip loads related memories only when its popup opens", async () => {
   const tree = popup();
   assert.deepEqual(plain(calls.at(-1)), ["status.task", { taskId: "task-1", workspaceId: "ws-1", body: { related: true } }]);
   assert.equal(find(tree, "li").children[0], "Coordinator needs the USB extension cable.");
+});
+
+test("popups show errors with retry and chips never show another workspace's status", async () => {
+  const rt = runtime();
+  let failing = true;
+  const ready = { bound: true, bank: "a-bank", enabled: true, counts: { exported: 1, processing: 0, retrying: 0, attention: 0 }, problems: [], hidden: 0, more: 0 };
+  const task = { bound: true, bank: "a-bank", enabled: true, task: { state: "exported" }, error: "" };
+  const { modals, components } = topBarHost(rt, (key, input) => {
+    if (key === "status.task") return input.body ? Object.assign({ memories: [], withheld: 0, recall_error: true }, task) : task;
+    if (input.workspaceId === "ws-b") return new Promise(() => {});
+    if (failing && modals.length) return Promise.reject(Object.assign(new Error("down"), { status: 502 }));
+    return ready;
+  });
+
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  await tick();
+  const chip = rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  assert.ok(chip, "bound workspace shows a chip");
+  rt.render(Chip, { slotProps: { workspaceId: "ws-b" } });
+  await tick();
+  assert.equal(rt.render(Chip, { slotProps: { workspaceId: "ws-b" } }), null, "ws-a's status must not show while ws-b loads");
+
+  chip.props.onClick();
+  const popup = renderModal(rt, modals[0]);
+  popup();
+  await tick();
+  let tree = popup();
+  assert.deepEqual(plain(find(tree, "Alert").children), ["unavailable"], "a failed load is an error, not endless loading");
+  failing = false;
+  find(tree, "Button").props.onClick();
+  popup();
+  await tick();
+  tree = popup();
+  assert.equal(find(tree, "Alert"), null, "retry recovers");
+
+  const TaskChip = components["chat-top-bar"];
+  const props = { slotProps: { taskId: "task-1", workspaceId: "ws-a" } };
+  rt.render(TaskChip, props);
+  await tick();
+  rt.render(TaskChip, props).props.onClick();
+  const taskPopup = renderModal(rt, modals[1]);
+  taskPopup();
+  await tick();
+  tree = taskPopup();
+  assert.equal(find(tree, "b").children[0], "state_exported", "task state survives a recall outage");
+  assert.equal(find(tree, "p").children[0], "relatedUnavailable");
 });

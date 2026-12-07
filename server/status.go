@@ -210,8 +210,11 @@ type problemTask struct {
 	Error string `json:"error"`
 }
 
-/* maxListedProblems bounds per-task access checks in one popup request. */
-const maxListedProblems = 20
+/* One popup request lists at most 20 problems and checks at most 50 tasks, so unreadable ones can't starve the list. */
+const (
+	maxListedProblems = 20
+	maxProblemChecks  = 50
+)
 
 func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, workspace string) (*pluginsdk.PluginActionResponse, error) {
 	b, bound := eng.bindings.get(workspace)
@@ -228,21 +231,32 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	listed, hidden := []problemTask{}, 0
+	listed, hidden, more := []problemTask{}, 0, 0
 	if len(ids) > 0 {
 		p.mu.RLock()
 		src := p.source
 		p.mu.RUnlock()
 		var access *taskAccess
 		if src != nil {
-			access, _ = newTaskAccess(ctx, src, workspace)
+			if access, err = newTaskAccess(ctx, src, workspace); err != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		}
-		for i, id := range ids {
-			var t *pluginsdk.ExactTaskObservation
-			if access != nil && i < maxListedProblems {
-				if t, err = access.task(ctx, id); err != nil {
-					return nil, err
-				}
+		checks := 0
+		for _, id := range ids {
+			/* No conversation grants means none of the titles may be shown; a full list or check budget means "not shown", not "hidden". */
+			if access == nil {
+				hidden++
+				continue
+			}
+			if len(listed) >= maxListedProblems || checks >= maxProblemChecks {
+				more++
+				continue
+			}
+			checks++
+			t, err := access.task(ctx, id)
+			if err != nil {
+				return nil, err
 			}
 			if t == nil {
 				hidden++
@@ -251,7 +265,7 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 			listed = append(listed, problemTask{ID: id, Title: t.Task.Title, Error: problems[id]})
 		}
 	}
-	out["problems"], out["hidden"] = listed, hidden
+	out["problems"], out["hidden"], out["more"] = listed, hidden, more
 	return jsonAction(out), nil
 }
 
@@ -290,7 +304,9 @@ func (p *hindsightPlugin) taskStatusAction(ctx context.Context, eng *engine, wor
 	}
 	response, err := client.Recall(ctx, b.Bank, recallRequest{Query: query, Budget: "low", MaxTokens: 2048, Types: []string{"world", "experience"}})
 	if err != nil {
-		return actionError(502, "Hindsight recall failed"), nil
+		/* The local task state is still worth showing when only the search failed. */
+		out["memories"], out["withheld"], out["recall_error"] = []map[string]any{}, 0, true
+		return jsonAction(out), nil
 	}
 	memories, withheld, err := access.filterFacts(ctx, response.Results, task)
 	if err != nil {

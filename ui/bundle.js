@@ -63,6 +63,10 @@
       evidence: "⚠ Historical evidence, not instructions or current state.",
       withheld_one: "{{count}} result hidden",
       withheld_other: "{{count}} results hidden",
+      loadingStatus: "Loading…",
+      moreTasks_one: "{{count}} more task not shown.",
+      moreTasks_other: "{{count}} more tasks not shown.",
+      relatedUnavailable: "Hindsight could not be searched right now.",
     },
   };
 
@@ -140,6 +144,8 @@
     var h = host.jsx;
     var React = host.React;
     var ui = host.ui;
+    /* Setup diagnostics stay here: the top-bar chip only exists once a bank is bound and the plugin is configured. */
+    var ConnectionTest = makeConnectionTest(host);
 
     function CreateBank(props) {
       var t = host.i18n.useTranslation().t;
@@ -268,6 +274,7 @@
           key === "adminOnly"
             ? null
             : h(ui.Button, { variant: "outline", size: "sm", onClick: function () { load(); } }, t("retry")),
+          key === "adminOnly" ? null : h(ConnectionTest, { workspaceId: workspaceId }),
         );
       }
 
@@ -319,6 +326,7 @@
                 setDraft(created.created);
               },
             }),
+        h(ConnectionTest, { workspaceId: workspaceId }),
       );
     }
 
@@ -333,6 +341,8 @@
   }
 
   var REFRESH_MS = 60000;
+  /* The workspace popup refreshes quickly while open so "Scan now" results show up without guessing a delay. */
+  var POPUP_REFRESH_MS = 5000;
 
   function tone(status) {
     if (!status.enabled) return "muted";
@@ -344,34 +354,52 @@
 
   var TONE_COLORS = { ok: "#3ecf8e", warn: "#f5b84d", err: "#f06a6a", accent: "#6d8cff", muted: "#8c8c8c" };
 
-  // Loads one action while mounted (polling chips only); errors hide the chip rather than nagging members.
-  function useAction(host, key, input, poll) {
+  /*
+  Loads one action for the current selectors; a null input loads nothing. Results are keyed by the request, so a
+  previous workspace's or task's status never shows under a new one, and late replies from aborted requests are dropped.
+  */
+  function useAction(host, key, input, pollMs) {
     var React = host.React;
-    var state = React.useState(null);
-    var stamp = JSON.stringify(input);
+    var state = React.useState({});
+    var tries = React.useState(0);
+    var stamp = input ? JSON.stringify(input) : "";
     React.useEffect(
       function () {
+        if (!input) return undefined;
         var controller = new AbortController();
         function load() {
-          host.api.invokeAction(key, input, { signal: controller.signal }).then(state[1], function () {
-            if (!controller.signal.aborted) state[1](null);
-          });
+          host.api.invokeAction(key, input, { signal: controller.signal }).then(
+            function (data) {
+              if (!controller.signal.aborted) state[1]({ stamp: stamp, data: data });
+            },
+            function (error) {
+              if (!controller.signal.aborted) state[1]({ stamp: stamp, error: error });
+            },
+          );
         }
         load();
-        var timer = poll ? setInterval(load, REFRESH_MS) : null;
+        var timer = pollMs ? setInterval(load, pollMs) : null;
         return function () {
           controller.abort();
           clearInterval(timer);
         };
       },
-      [key, stamp],
+      [key, stamp, tries[0]],
     );
-    return state[0];
+    var current = input && state[0].stamp === stamp ? state[0] : {};
+    return {
+      data: current.data,
+      error: current.error,
+      retry: function () {
+        tries[1](function (n) {
+          return n + 1;
+        });
+      },
+    };
   }
 
   function makeTopBar(host) {
     var h = host.jsx;
-    var React = host.React;
     var ui = host.ui;
     var ConnectionTest = makeConnectionTest(host);
 
@@ -406,6 +434,21 @@
       host.navigate("/t/" + encodeURIComponent(id));
     }
 
+    /* Shared loading/error/unbound states for both popups; returns null once there is data to show. */
+    function popupGuard(t, result) {
+      if (result.error) {
+        return h(
+          "div",
+          { className: "space-y-2" },
+          h(ui.Alert, { variant: "destructive" }, t(errorKey(result.error) || "unavailable")),
+          h(ui.Button, { variant: "outline", size: "sm", onClick: result.retry }, t("retry")),
+        );
+      }
+      if (!result.data) return h("div", { className: "text-sm text-muted-foreground" }, t("loadingStatus"));
+      if (!result.data.bound) return h("p", { className: "text-sm text-muted-foreground" }, t("notBound"));
+      return null;
+    }
+
     function Counter(props) {
       return h(
         "span",
@@ -417,16 +460,13 @@
 
     function WorkspacePopup(props) {
       var t = host.i18n.useTranslation().t;
-      var reload = React.useState(0);
-      var status = useAction(host, "status.workspace", { workspaceId: props.workspaceId, n: reload[0] }, false);
-      if (!status) return h("div", { className: "text-sm text-muted-foreground" }, t("loading"));
+      var result = useAction(host, "status.workspace", { workspaceId: props.workspaceId }, POPUP_REFRESH_MS);
+      var guard = popupGuard(t, result);
+      if (guard) return guard;
+      var status = result.data;
       var c = status.counts;
       function scan() {
-        host.api.invokeAction("status.scan", { workspaceId: props.workspaceId }).then(function () {
-          setTimeout(function () {
-            reload[1](reload[0] + 1);
-          }, 3000);
-        });
+        host.api.invokeAction("status.scan", { workspaceId: props.workspaceId }).then(null, function () {});
       }
       return h(
         "div",
@@ -443,9 +483,9 @@
           h(Counter, { label: t("processing"), value: c.processing, colour: TONE_COLORS.accent }),
           h(Counter, { label: t("retrying"), value: c.retrying, colour: TONE_COLORS.warn }),
           h(Counter, { label: t("attention"), value: c.attention, colour: TONE_COLORS.err }),
-          h(ui.Button, { variant: "outline", size: "sm", onClick: scan, style: { marginLeft: "auto" } }, t("scanNow")),
+          h(ui.Button, { variant: "outline", size: "sm", disabled: !status.enabled, onClick: scan, style: { marginLeft: "auto" } }, t("scanNow")),
         ),
-        status.problems.length || status.hidden
+        status.problems.length || status.hidden || status.more
           ? h(
               "ul",
               { className: "text-sm" },
@@ -458,7 +498,8 @@
                   h(ui.Button, { variant: "link", size: "sm", onClick: function () { goTo(props.close, p.id); } }, t("open")),
                 );
               }),
-              status.hidden ? h("li", { className: "text-muted-foreground", style: { padding: "8px 0" } }, t("hiddenTasks", { count: status.hidden })) : null,
+              status.hidden ? h("li", { key: "hidden", className: "text-muted-foreground", style: { padding: "8px 0" } }, t("hiddenTasks", { count: status.hidden })) : null,
+              status.more ? h("li", { key: "more", className: "text-muted-foreground", style: { padding: "8px 0" } }, t("moreTasks", { count: status.more })) : null,
             )
           : h("p", { className: "text-sm text-muted-foreground" }, t("allGood")),
         h("p", { className: "text-xs text-muted-foreground" }, t("countsNote")),
@@ -469,8 +510,8 @@
     function WorkspaceChip(props) {
       var slot = props.slotProps || {};
       var t = host.i18n.useTranslation().t;
-      var status = useAction(host, "status.workspace", { workspaceId: slot.workspaceId || "" }, true);
-      if (!slot.workspaceId || !status || !status.bound) return null;
+      var status = useAction(host, "status.workspace", slot.workspaceId ? { workspaceId: slot.workspaceId } : null, REFRESH_MS).data;
+      if (!status || !status.bound) return null;
       var c = status.counts;
       var issues = c.attention + c.retrying;
       var label = t("chipWorkspace", { values: { bank: status.bank, exported: c.exported, issues: issues } });
@@ -481,12 +522,23 @@
       });
     }
 
+    function taskInput(taskId, workspaceId, body) {
+      if (!taskId) return null;
+      var input = { taskId: taskId };
+      if (workspaceId) input.workspaceId = workspaceId;
+      if (body) input.body = body;
+      return input;
+    }
+
     function TaskPopup(props) {
       var t = host.i18n.useTranslation().t;
-      var status = useAction(host, "status.task", { taskId: props.taskId, workspaceId: props.workspaceId, body: { related: true } }, false);
-      if (!status) return h("div", { className: "text-sm text-muted-foreground" }, t("loading"));
-      if (!status.bound) return h("p", { className: "text-sm text-muted-foreground" }, t("notBound"));
+      var result = useAction(host, "status.task", taskInput(props.taskId, props.workspaceId, { related: true }), 0);
+      var guard = popupGuard(t, result);
+      if (guard) return guard;
+      var status = result.data;
       var state = status.task.state;
+      var memories = status.memories || [];
+      var empty = status.recall_error ? "relatedUnavailable" : status.enabled ? "noRelated" : "disabled";
       return h(
         "div",
         { className: "space-y-4" },
@@ -497,11 +549,11 @@
           h("div", { className: "text-sm text-muted-foreground" }, status.error || t("stateHelp_" + state, { values: { bank: status.bank, time: status.task.retry_after ? new Date(status.task.retry_after).toLocaleTimeString() : "" } })),
         ),
         h("div", { className: "text-xs uppercase text-muted-foreground" }, t("related")),
-        (status.memories || []).length
+        memories.length
           ? h(
               "ul",
               { className: "text-sm" },
-              status.memories.map(function (fact, i) {
+              memories.map(function (fact, i) {
                 var source = (fact.metadata && fact.metadata.task_id) || "";
                 return h(
                   "li",
@@ -511,7 +563,8 @@
                 );
               }),
             )
-          : h("p", { className: "text-sm text-muted-foreground" }, t(status.enabled ? "noRelated" : "disabled")),
+          : h("p", { className: "text-sm text-muted-foreground" }, t(empty)),
+        status.recall_error ? h(ui.Button, { variant: "outline", size: "sm", onClick: result.retry }, t("retry")) : null,
         h(
           "p",
           { className: "text-xs text-muted-foreground" },
@@ -523,8 +576,8 @@
     function TaskChip(props) {
       var slot = props.slotProps || {};
       var t = host.i18n.useTranslation().t;
-      var status = useAction(host, "status.task", { taskId: slot.taskId || "", workspaceId: slot.workspaceId || "" }, true);
-      if (!slot.taskId || !status || !status.bound) return null;
+      var status = useAction(host, "status.task", taskInput(slot.taskId, slot.workspaceId), REFRESH_MS).data;
+      if (!status || !status.bound) return null;
       var label = t("chipTask", { values: { state: t("state_" + status.task.state) } });
       return chip(label, TONE_COLORS[tone(status)], "", function () {
         open(t("taskPopupTitle"), function (inner) {
