@@ -171,3 +171,48 @@ func TestTaskStatusSurvivesRecallOutage(t *testing.T) {
 		t.Fatalf("recall outage hid the local task status: %d %v", status, out)
 	}
 }
+
+func TestWorkspaceScanFailureIsShownAndClearedAfterRecovery(t *testing.T) {
+	p, eng, _ := statusPlugin(t)
+	src := eng.source.(*testSource)
+	src.err = errors.New("viewer PAT expired")
+	if _, err := eng.ReconcileNext(context.Background(), "workspace"); err == nil {
+		t.Fatal("inventory failure was swallowed")
+	}
+	if _, out := act(t, p, "status.workspace", "", ""); out["scan_error"] != "viewer PAT expired" {
+		t.Fatalf("workspace-level failure invisible: %v", out)
+	}
+	src.err = nil
+	if _, err := eng.ReconcileNext(context.Background(), "workspace"); err != nil {
+		t.Fatal(err)
+	}
+	if _, out := act(t, p, "status.workspace", "", ""); out["scan_error"] != "" {
+		t.Fatalf("recovered scan still reports failure: %v", out)
+	}
+}
+
+func TestUnboundTaskStatusSkipsHostReadsAndCancellationPropagates(t *testing.T) {
+	p, _, host := statusPlugin(t)
+	host.deny = true
+	resp, err := p.HandleAction(context.Background(), &pluginsdk.PluginActionRequest{ActionKey: "status.task", Context: pluginsdk.VerifiedActionContext{WorkspaceID: "unbound", TaskID: "task"}})
+	if err != nil || resp.Status != 0 || !strings.Contains(string(resp.Body), `"bound":false`) {
+		t.Fatalf("unbound workspace needed grants: %+v %v", resp, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := p.HandleAction(ctx, &pluginsdk.PluginActionRequest{ActionKey: "status.task", Context: pluginsdk.VerifiedActionContext{WorkspaceID: "workspace", TaskID: "task"}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation reported as access denial: %v", err)
+	}
+}
+
+func TestReopenedTaskWithoutRecordClearsItsProblem(t *testing.T) {
+	_, eng, _ := statusPlugin(t)
+	eng.source.(*testSource).refs = []taskRef{{ID: "task", Archived: false}}
+	eng.note("workspace", "task", errors.New("old record was broken"))
+	if _, err := eng.ReconcileNext(context.Background(), "workspace"); err != nil {
+		t.Fatal(err)
+	}
+	if _, problems, _, _ := eng.counts("workspace"); len(problems) != 0 {
+		t.Fatalf("stale problem survived: %v", problems)
+	}
+}

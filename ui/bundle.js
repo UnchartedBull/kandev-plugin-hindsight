@@ -67,6 +67,7 @@
       moreTasks_one: "{{count}} more task not shown.",
       moreTasks_other: "{{count}} more tasks not shown.",
       relatedUnavailable: "Hindsight could not be searched right now.",
+      scanFailed: "The last scan failed",
     },
   };
 
@@ -347,7 +348,7 @@
   function tone(status) {
     if (!status.enabled) return "muted";
     var c = status.counts;
-    if (c) return c.attention > 0 ? "err" : c.retrying > 0 ? "warn" : c.processing > 0 ? "accent" : "ok";
+    if (c) return status.scan_error || c.attention > 0 ? "err" : c.retrying > 0 ? "warn" : c.processing > 0 ? "accent" : "ok";
     if (status.error) return "err";
     return { processing: "accent", retrying: "warn", exported: "ok" }[status.task.state] || "muted";
   }
@@ -367,21 +368,27 @@
       function () {
         if (!input) return undefined;
         var controller = new AbortController();
+        var timer = null;
+        /* Single-flight: the next poll is scheduled only after this one settles, so slow status calls never overlap. */
+        function settle(result) {
+          if (controller.signal.aborted) return;
+          state[1](result);
+          if (pollMs) timer = setTimeout(load, pollMs);
+        }
         function load() {
           host.api.invokeAction(key, input, { signal: controller.signal }).then(
             function (data) {
-              if (!controller.signal.aborted) state[1]({ stamp: stamp, data: data });
+              settle({ stamp: stamp, data: data });
             },
             function (error) {
-              if (!controller.signal.aborted) state[1]({ stamp: stamp, error: error });
+              settle({ stamp: stamp, error: error });
             },
           );
         }
         load();
-        var timer = pollMs ? setInterval(load, pollMs) : null;
         return function () {
           controller.abort();
-          clearInterval(timer);
+          clearTimeout(timer);
         };
       },
       [key, stamp, tries[0]],
@@ -403,15 +410,20 @@
     var ui = host.ui;
     var ConnectionTest = makeConnectionTest(host);
 
-    function chip(label, colour, text, onClick) {
+    /* Action renders its icon in a fixed glyph box, so health goes through its tone and the count through its badge. */
+    var ACTION_TONES = { ok: "success", warn: "warning", err: "danger" };
+
+    function chip(label, toneName, badge, onClick) {
+      if (ui.Action) {
+        return h(ui.Action, { label: label, icon: "🧠", badge: badge || undefined, tone: ACTION_TONES[toneName] || "neutral", onClick: onClick });
+      }
       var icon = h(
         "span",
         { style: { display: "inline-flex", alignItems: "center", gap: 6 } },
-        h("span", { style: { width: 8, height: 8, borderRadius: 4, background: colour } }),
+        h("span", { style: { width: 8, height: 8, borderRadius: 4, background: TONE_COLORS[toneName] } }),
         "🧠",
-        text ? h("span", null, text) : null,
+        badge ? h("span", null, badge) : null,
       );
-      if (ui.Action) return h(ui.Action, { label: label, icon: icon, onClick: onClick });
       return h(ui.Button, { variant: "ghost", size: "sm", title: label, "aria-label": label, onClick: onClick }, icon);
     }
 
@@ -502,6 +514,7 @@
               status.more ? h("li", { key: "more", className: "text-muted-foreground", style: { padding: "8px 0" } }, t("moreTasks", { count: status.more })) : null,
             )
           : h("p", { className: "text-sm text-muted-foreground" }, t("allGood")),
+        status.scan_error ? h(ui.Alert, { variant: "destructive" }, t("scanFailed") + ": " + status.scan_error) : null,
         h("p", { className: "text-xs text-muted-foreground" }, t("countsNote")),
         h(ConnectionTest, { workspaceId: props.workspaceId }),
       );
@@ -515,7 +528,7 @@
       var c = status.counts;
       var issues = c.attention + c.retrying;
       var label = t("chipWorkspace", { values: { bank: status.bank, exported: c.exported, issues: issues } });
-      return chip(label, TONE_COLORS[tone(status)], issues ? String(issues) : "", function () {
+      return chip(label, tone(status), issues ? String(issues) : status.scan_error ? "!" : "", function () {
         open(t("popupTitle"), function (inner) {
           return h(WorkspacePopup, { workspaceId: slot.workspaceId, close: inner.close });
         });
@@ -579,7 +592,7 @@
       var status = useAction(host, "status.task", taskInput(slot.taskId, slot.workspaceId), REFRESH_MS).data;
       if (!status || !status.bound) return null;
       var label = t("chipTask", { values: { state: t("state_" + status.task.state) } });
-      return chip(label, TONE_COLORS[tone(status)], "", function () {
+      return chip(label, tone(status), "", function () {
         open(t("taskPopupTitle"), function (inner) {
           return h(TaskPopup, { taskId: slot.taskId, workspaceId: slot.workspaceId, close: inner.close });
         });

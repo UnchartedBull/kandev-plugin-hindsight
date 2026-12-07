@@ -59,6 +59,8 @@ type engine struct {
 	statusMu sync.Mutex
 	problems map[string]map[string]string
 	scanned  map[string]time.Time
+	/* Latest workspace-level scan failure, cleared by the next full pass. */
+	scanErrors map[string]string
 }
 
 func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) {
@@ -161,6 +163,7 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 	}
 	tasks, err := e.source.Tasks(ctx, workspace)
 	if err != nil {
+		e.noteScan(workspace, err)
 		return false, err
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
@@ -189,6 +192,7 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 			continue
 		}
 		if !task.Archived && r.Document.ID == "" {
+			e.note(workspace, task.ID, nil)
 			continue
 		}
 		key := fmt.Sprintf("%s|%s|%t", exportFormat, task.Revision, task.Archived)

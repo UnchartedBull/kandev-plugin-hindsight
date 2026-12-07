@@ -13,8 +13,9 @@ function load() {
       registered.plugin = plugin;
     },
   };
-  // Polling timers are inert here so tests never leave intervals running.
-  const sandbox = { window, AbortController, setInterval: () => 1, clearInterval() {}, setTimeout: (fn) => fn() };
+  // Timers are captured, never run on their own, so tests drive polling explicitly.
+  registered.timers = [];
+  const sandbox = { window, AbortController, setTimeout: (fn) => registered.timers.push(fn), clearTimeout() {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "bundle.js"), "utf8"), sandbox);
   return registered;
 }
@@ -209,11 +210,12 @@ function topBarHost(rt, respond) {
     },
   };
   const components = {};
-  load().plugin.initialize(
+  const loaded = load();
+  loaded.plugin.initialize(
     { registerTranslations() {}, registerIntegrationSettings() {}, registerComponent: (slot, c) => (components[slot] = c) },
     host,
   );
-  return { host, calls, modals, visits, components };
+  return { host, calls, modals, visits, components, timers: loaded.timers };
 }
 
 // Renders a modal's content element down to the plugin component it wraps.
@@ -335,4 +337,49 @@ test("popups show errors with retry and chips never show another workspace's sta
   tree = taskPopup();
   assert.equal(find(tree, "b").children[0], "state_exported", "task state survives a recall outage");
   assert.equal(find(tree, "p").children[0], "relatedUnavailable");
+});
+
+test("polling is single-flight: a slow status call never overlaps the next one", async () => {
+  const rt = runtime();
+  let inFlight = 0;
+  let peak = 0;
+  let release;
+  const status = { bound: true, bank: "a-bank", enabled: true, counts: { exported: 1, processing: 0, retrying: 0, attention: 0 }, problems: [], hidden: 0, more: 0 };
+  const { calls, timers, components } = topBarHost(rt, () => {
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    return new Promise((resolve) => {
+      release = () => {
+        inFlight--;
+        resolve(status);
+      };
+    });
+  });
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(timers.length, 0, "no poll is scheduled while the first call is still running");
+  release();
+  await tick();
+  assert.equal(timers.length, 1, "the next poll is scheduled once the call settles");
+  timers.shift()();
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.equal(peak, 1, "calls never overlap");
+});
+
+test("host Action gets the count as badge and health as tone, not a composite icon", async () => {
+  const rt = runtime();
+  const failing = { bound: true, bank: "a-bank", enabled: true, scan_error: "viewer PAT expired", counts: { exported: 1, processing: 0, retrying: 0, attention: 0 }, problems: [], hidden: 0, more: 0 };
+  const { host, components } = topBarHost(rt, () => failing);
+  host.ui.Action = "Action";
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  await tick();
+  const chip = rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  assert.equal(chip.type, "Action");
+  assert.equal(chip.props.icon, "🧠");
+  assert.equal(chip.props.tone, "danger", "a failed scan turns the chip red");
+  assert.equal(chip.props.badge, "!");
 });

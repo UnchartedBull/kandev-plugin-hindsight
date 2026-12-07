@@ -51,6 +51,26 @@ func (e *engine) finishScan(workspace string, tasks []taskRef) {
 		e.scanned = make(map[string]time.Time)
 	}
 	e.scanned[workspace] = time.Now().UTC()
+	delete(e.scanErrors, workspace)
+}
+
+/* noteScan records a failure before any task was reached (e.g. expired PAT), which per-task problems can't show. */
+func (e *engine) noteScan(workspace string, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	e.statusMu.Lock()
+	defer e.statusMu.Unlock()
+	if e.scanErrors == nil {
+		e.scanErrors = make(map[string]string)
+	}
+	e.scanErrors[workspace] = err.Error()
+}
+
+func (e *engine) scanError(workspace string) string {
+	e.statusMu.Lock()
+	defer e.statusMu.Unlock()
+	return e.scanErrors[workspace]
 }
 
 type taskState struct {
@@ -225,7 +245,7 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"bound": true, "bank": b.Bank, "enabled": b.Enabled, "counts": counts, "last_scan": scanned}
+	out := map[string]any{"bound": true, "bank": b.Bank, "enabled": b.Enabled, "counts": counts, "last_scan": scanned, "scan_error": eng.scanError(workspace)}
 	ids := make([]string, 0, len(problems))
 	for id := range problems {
 		ids = append(ids, id)
@@ -276,16 +296,23 @@ func (p *hindsightPlugin) taskStatusAction(ctx context.Context, eng *engine, wor
 	if src == nil || client == nil {
 		return actionError(503, "memory is not configured"), nil
 	}
+	/* Unbound workspaces answer without any Host reads, so idle task tabs cost nothing. */
+	b, bound := eng.bindings.get(workspace)
+	if !bound {
+		return jsonAction(map[string]any{"bound": false}), nil
+	}
 	access, err := newTaskAccess(ctx, src, workspace)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return actionError(403, "you cannot read task conversations in this workspace"), nil
 	}
 	t, err := access.task(ctx, task)
 	if err != nil {
 		return nil, err
 	}
-	b, bound := eng.bindings.get(workspace)
-	if t == nil || !bound {
+	if t == nil {
 		return jsonAction(map[string]any{"bound": false}), nil
 	}
 	state, problem := eng.taskStatus(workspace, task)
