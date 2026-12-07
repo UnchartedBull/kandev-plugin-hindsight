@@ -298,8 +298,8 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string, ar
 }
 
 /*
-submitOrBackoff replays the persisted operation. A definitive rejection abandons that snapshot with backoff
-so a later revision can replace it; ambiguous failures keep the UUID for replay. Returns nil after abandoning.
+submitOrBackoff replays the persisted operation. Only proven nonacceptance (4xx before queuing) abandons that snapshot
+with backoff so a later revision can replace it; anything ambiguous keeps the UUID for replay. Returns nil after abandoning.
 */
 func (e *engine) submitOrBackoff(ctx context.Context, r *syncRecord) error {
 	err := e.submit(ctx, r)
@@ -317,7 +317,7 @@ func (e *engine) submit(ctx context.Context, r *syncRecord) error {
 		return err
 	}
 	if opID != r.OperationID {
-		return fmt.Errorf("%w: operation identity not honored", errRetainRejected)
+		return errors.New("Hindsight did not honor the persisted operation identity; replaying the same operation")
 	}
 	r.Submitting = false
 	return e.save(*r)

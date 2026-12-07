@@ -43,7 +43,8 @@ its UI or creature-specific code: this plugin is backend-only.
 - Acceptance is not completion. A failed operation, or a request Hindsight
   definitively rejects (e.g. 400/413/422), is retried as a replacement with backoff
   (15 minutes doubling to 24 hours), or immediately if the task changes. Transport
-  errors, 5xx, auth, 404 and throttling keep replaying the same operation UUID.
+  errors, 5xx, malformed 2xx acknowledgements, auth, 404 and throttling keep
+  replaying the same operation UUID, so a possibly queued run is never overlapped.
   Cancellation requires operator recovery because stopping work is cooperative.
   Failures are logged per task.
 - The `recall` tool selects the bank from Kandev's verified workspace context,

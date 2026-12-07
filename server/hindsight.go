@@ -137,7 +137,8 @@ func (c *hindsightClient) Retain(ctx context.Context, bank string, doc document)
 		return "", err
 	}
 	if !response.Success || !response.Async || response.ID != doc.OperationID || len(response.IDs) > 1 || (len(response.IDs) == 1 && response.IDs[0] != response.ID) {
-		return "", fmt.Errorf("%w: Hindsight did not acknowledge one asynchronous retain operation", errRetainRejected)
+		/* A 2xx may already have queued work under this UUID; abandoning it could let that stale run overwrite a correction. */
+		return "", errors.New("Hindsight did not acknowledge one asynchronous retain operation; replaying the same operation")
 	}
 	return response.ID, nil
 }

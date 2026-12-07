@@ -215,3 +215,37 @@ func TestRepeatedSetHostReplacesLoopAndEngine(t *testing.T) {
 		t.Fatal("previous engine can still reconcile after replacement")
 	}
 }
+
+func TestAmbiguousAcknowledgementKeepsReplayingOriginalOperation(t *testing.T) {
+	var posts []retainEnvelope
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprintf(w, `{"operation_id":%q,"status":"processing"}`, posts[0].OperationID)
+			return
+		}
+		var envelope retainEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
+			t.Error(err)
+		}
+		posts = append(posts, envelope)
+		if len(posts) == 1 {
+			fmt.Fprint(w, `{"success":true,"async":false}`) // accepted but malformed acknowledgement
+			return
+		}
+		fmt.Fprintf(w, `{"success":true,"async":true,"operation_id":%q}`, envelope.OperationID)
+	}))
+	defer server.Close()
+	eng, src, _ := engineFixture(t)
+	eng.memory = testHindsightClient(t, server)
+	if err := reconcileResult(eng); err == nil || errors.Is(err, errRetryScheduled) {
+		t.Fatalf("ambiguous acknowledgement was hidden or treated as rejection: %v", err)
+	}
+	original := posts[0]
+	src.refs[0].Revision = "corrected"
+	src.doc.Content = "Corrected evidence that must wait for the original operation."
+	reconcile(t, eng)
+	reconcile(t, eng)
+	if len(posts) != 2 || posts[1].OperationID != original.OperationID || posts[1].Items[0].Content != original.Items[0].Content {
+		t.Fatalf("correction overlapped a possibly queued operation: %+v", posts)
+	}
+}
