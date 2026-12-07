@@ -19,17 +19,18 @@ type config struct {
 type taskRef struct {
 	ID       string
 	Archived bool
+	/* Changes whenever the task row changes, including archive/unarchive; lets unchanged tasks skip a full transcript read. */
+	Revision string
 }
 
 type document struct {
-	ID                string            `json:"document_id"`
-	Content           string            `json:"content"`
-	Timestamp         string            `json:"timestamp,omitempty"`
-	Context           string            `json:"context"`
-	Metadata          map[string]string `json:"metadata"`
-	Tags              []string          `json:"tags"`
-	OperationID       string            `json:"-"`
-	ObservationScopes [][]string        `json:"observation_scopes"`
+	ID          string            `json:"document_id"`
+	Content     string            `json:"content"`
+	Timestamp   string            `json:"timestamp,omitempty"`
+	Context     string            `json:"context"`
+	Metadata    map[string]string `json:"metadata"`
+	Tags        []string          `json:"tags"`
+	OperationID string            `json:"-"`
 }
 
 type source interface {
@@ -48,11 +49,10 @@ type memory interface {
 }
 
 type recallRequest struct {
-	Query              string   `json:"query"`
-	Budget             string   `json:"budget"`
-	MaxTokens          int      `json:"max_tokens"`
-	PreferObservations bool     `json:"prefer_observations"`
-	Types              []string `json:"types"`
+	Query     string   `json:"query"`
+	Budget    string   `json:"budget"`
+	MaxTokens int      `json:"max_tokens"`
+	Types     []string `json:"types"`
 }
 
 type recallResponse struct {

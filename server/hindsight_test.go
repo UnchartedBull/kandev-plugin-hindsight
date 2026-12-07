@@ -26,7 +26,7 @@ func testHindsightClient(t *testing.T, server *httptest.Server) *hindsightClient
 }
 
 func testDocument() document {
-	return document{ID: "instance/workspace/task", OperationID: testOperationID, Content: "Decision: use PostgreSQL.\npassword=do-not-export\nopaque-operator-credential opaque-viewer-credential", Context: "Kandev source evidence", Metadata: map[string]string{"source_hash": "abc123", "title": "api_key=private-title", "summary": "opaque-viewer-credential"}, Tags: []string{"workspace:one"}, ObservationScopes: [][]string{{"workspace:one"}}}
+	return document{ID: "instance/workspace/task", OperationID: testOperationID, Content: "Decision: use PostgreSQL.\npassword=do-not-export\nopaque-operator-credential opaque-viewer-credential", Context: "Kandev source evidence", Metadata: map[string]string{"source_hash": "abc123", "title": "api_key=private-title", "summary": "opaque-viewer-credential"}, Tags: []string{"workspace:one"}}
 }
 
 func TestHindsightRetainAndReplayContract(t *testing.T) {
@@ -210,7 +210,7 @@ func TestHindsightRecallContractAndTLS(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 		}
-		if req.Query != "Which database was chosen? [REDACTED] [REDACTED]" || req.Budget != "mid" || req.MaxTokens != 1024 || req.PreferObservations || strings.Join(req.Types, ",") != "world,experience" {
+		if req.Query != "Which database was chosen? [REDACTED] [REDACTED]" || req.Budget != "mid" || req.MaxTokens != 1024 || strings.Join(req.Types, ",") != "world,experience" {
 			t.Error("lost recall options or leaked query credentials")
 		}
 		fmt.Fprint(w, `{"results":[{"id":"fact","text":"PostgreSQL","metadata":{"source_hash":"abc123"}}]}`)

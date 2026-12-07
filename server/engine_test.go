@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -13,6 +14,7 @@ type testSource struct {
 	doc           document
 	documents     map[string]document
 	err           error
+	documentErr   error
 	requireCaller bool
 }
 
@@ -34,7 +36,7 @@ func (s *testSource) Document(_ context.Context, _, task string) (document, erro
 	for k, v := range metadata {
 		d.Metadata[k] = v
 	}
-	return d, s.err
+	return d, cmp.Or(s.err, s.documentErr)
 }
 
 type testMemory struct {
@@ -176,12 +178,40 @@ func TestFailedIngestionIsNotAcknowledged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.CompletedHash != "" {
-		t.Fatal("failed ingestion acknowledged source revision")
+	if r.CompletedHash != "" || r.Failures != 1 || r.RetryAfter == "" {
+		t.Fatal("failed ingestion acknowledged source revision or skipped backoff")
+	}
+	if err := reconcileResult(eng); !errors.Is(err, errRetryScheduled) || len(mem.calls) != 1 {
+		t.Fatal("unchanged failed revision was resubmitted before its backoff elapsed")
+	}
+	r.RetryAfter = "2000-01-01T00:00:00Z"
+	if err := eng.save(r); err != nil {
+		t.Fatal(err)
 	}
 	reconcile(t, eng)
 	if len(mem.calls) != 2 || mem.calls[0].OperationID == mem.calls[1].OperationID {
-		t.Fatal("failed source did not receive a fresh replacement")
+		t.Fatal("failed source did not receive a fresh replacement after backoff")
+	}
+	mem.statuses[mem.calls[1].OperationID] = "completed"
+	reconcile(t, eng)
+	if r, _ = eng.load("workspace", "task"); r.Failures != 0 || r.RetryAfter != "" || r.CompletedHash == "" {
+		t.Fatal("successful retry did not clear failure backoff")
+	}
+}
+
+func TestUnchangedTaskSkipsTranscriptReads(t *testing.T) {
+	eng, src, mem := engineFixture(t)
+	reconcile(t, eng)
+	mem.statuses[mem.calls[0].OperationID] = "completed"
+	reconcile(t, eng)
+	src.documentErr = errors.New("transcript must not be re-read for an unchanged revision")
+	reconcile(t, eng)
+	src.documentErr = nil
+	src.refs[0].Revision = "changed"
+	src.doc.Content = "A later correction."
+	reconcile(t, eng)
+	if len(mem.calls) != 2 || mem.calls[1].Content != src.doc.Content {
+		t.Fatal("changed revision was not re-exported")
 	}
 }
 

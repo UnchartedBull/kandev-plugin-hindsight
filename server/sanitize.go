@@ -109,10 +109,6 @@ func scrubCredentials(text string) string {
 	return secretAssignments.ReplaceAllString(text, `${1}`+redacted)
 }
 
-func sanitizeDocument(doc document) document {
-	return sanitizeDocumentSecrets(doc, "")
-}
-
 func sanitizeDocumentSecrets(doc document, secrets ...string) document {
 	cleanText := func(text string) string { return sanitizeTextSecrets(text, secrets...) }
 	doc.ID = cleanText(doc.ID)
@@ -136,14 +132,6 @@ func sanitizeDocumentSecrets(doc document, secrets ...string) document {
 	for i := range doc.Tags {
 		doc.Tags[i] = cleanText(doc.Tags[i])
 	}
-	scopes := make([][]string, len(doc.ObservationScopes))
-	for i, scope := range doc.ObservationScopes {
-		scopes[i] = append([]string(nil), scope...)
-		for j := range scopes[i] {
-			scopes[i][j] = cleanText(scopes[i][j])
-		}
-	}
-	doc.ObservationScopes = scopes
 	return doc
 }
 

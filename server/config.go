@@ -26,10 +26,12 @@ func parseConfig(values map[string]any) (config, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return cfg, errors.New("invalid plugin configuration trailer")
 	}
-	for _, key := range []string{cfg.APIKey, cfg.KandevPAT} {
-		if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
-			return cfg, errors.New("api_key and dedicated viewer kandev_pat must be configured")
-		}
+	if strings.TrimSpace(cfg.APIKey) == "" || strings.ContainsAny(cfg.APIKey, "\r\n") {
+		return cfg, errors.New("api_key must be configured")
+	}
+	/* Authentication-disabled Kandev authorizes webhooks with a synthetic identity, so the PAT is only needed when auth is on. */
+	if strings.ContainsAny(cfg.KandevPAT, "\r\n") {
+		return cfg, errors.New("kandev_pat must be a single-line token")
 	}
 	if !identityPattern.MatchString(cfg.InstanceID) {
 		return cfg, errors.New("instance_id must be a stable non-secret identifier")

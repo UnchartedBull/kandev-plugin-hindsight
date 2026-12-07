@@ -83,7 +83,7 @@ func (q *fakeSourceQueries) ListSanitizedMessages(ctx context.Context, query plu
 	if q.failure == "oversized" {
 		return pluginsdk.ExactMessagePage{}, errors.New("secret-bearing host error ResourceExhausted")
 	}
-	if !reflect.DeepEqual(query.Filter.TaskIDs, []string{"task"}) || len(query.Filter.SessionIDs) != 1 {
+	if !reflect.DeepEqual(query.Filter.TaskIDs, []string{"task"}) || len(query.Filter.SessionIDs) != 1 || !reflect.DeepEqual(query.Filter.Types, conversationTypes) {
 		return pluginsdk.ExactMessagePage{}, errors.New("incorrect message filter")
 	}
 	session := query.Filter.SessionIDs[0]
@@ -125,7 +125,7 @@ func sourceFixture(t *testing.T) (*sdkSource, *fakeSourceQueries, *fakeSourceHos
 func TestSourcePaginatedHistoricalEvidence(t *testing.T) {
 	s, q, _ := sourceFixture(t)
 	tasks, err := s.Tasks(context.Background(), "workspace")
-	if err != nil || !reflect.DeepEqual(tasks, []taskRef{{ID: "live"}, {ID: "task", Archived: true}}) {
+	if err != nil || !reflect.DeepEqual(tasks, []taskRef{{ID: "live"}, {ID: "task", Archived: true, Revision: "revision-1"}}) {
 		t.Fatalf("inventory: %v %v", tasks, err)
 	}
 	doc, err := s.Document(context.Background(), "workspace", "task")
@@ -136,19 +136,25 @@ func TestSourcePaginatedHistoricalEvidence(t *testing.T) {
 	if err := json.Unmarshal([]byte(doc.Content), &evidence); err != nil {
 		t.Fatal(err)
 	}
-	if len(evidence.Sessions) != 2 || len(evidence.Messages) != 4 || q.messageReads != 4 {
+	if len(evidence.Conversation) != 4 || q.messageReads != 4 {
 		t.Fatalf("missing paginated attempts: %+v", evidence)
 	}
-	if evidence.Messages[0].ID != "attempt-old-first" || evidence.Messages[3].ID != "attempt-old-last" {
-		t.Fatalf("messages not chronological: %+v", evidence.Messages)
+	first, last := evidence.Conversation[0], evidence.Conversation[3]
+	if first.From != "user" || first.Text != "User request" || last.From != "Agent" || !strings.Contains(last.Text, "Agent claim") {
+		t.Fatalf("messages not chronological or attributed: %+v", evidence.Conversation)
+	}
+	for _, noise := range []string{"revision-1", "message-revision", "session-revision", "attempt-old", "repository\""} {
+		if strings.Contains(doc.Content, noise) {
+			t.Fatalf("extraction noise %q exported: %s", noise, doc.Content)
+		}
 	}
 	if strings.Contains(doc.Content, "private reasoning must never export") || strings.Contains(doc.Content, "arbitrary secret metadata") {
 		t.Fatal("private content exported")
 	}
-	if evidence.StoredTaskState != "cancelled" || !strings.Contains(evidence.DeploymentStatus, "not evidenced") || len(evidence.EvidenceGaps) == 0 {
-		t.Fatal("historical state lost or outcome inferred")
+	if evidence.State != "cancelled" || len(evidence.Branches) != 1 || evidence.Branches[0].Branch != "attempt" || len(evidence.PullRequests) != 1 {
+		t.Fatalf("historical state lost: %+v", evidence)
 	}
-	if doc.Metadata["source_revision"] != "revision-1" || doc.Metadata["source_url"] != "https://kandev.example" || len(doc.ObservationScopes) != 1 {
+	if doc.Metadata["source_revision"] != "revision-1" || doc.Metadata["source_url"] != "https://kandev.example" || doc.Metadata["task_id"] != "task" {
 		t.Fatalf("incorrect provenance: %+v", doc)
 	}
 }

@@ -42,7 +42,7 @@ func TestSchedulerUsesViewerPATAndScopedBatches(t *testing.T) {
 	if err := scheduleReconciliation(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(mem.calls) != 1 || calls != 2 {
+	if len(mem.calls) != 1 || calls != 1 {
 		t.Fatal("scheduler did not visit exactly one task and terminate its scan")
 	}
 }

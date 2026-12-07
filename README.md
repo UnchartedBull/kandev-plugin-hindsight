@@ -21,21 +21,33 @@ its UI or creature-specific code: this plugin is backend-only.
 ## Integration
 
 - Startup, periodic scans and task-change events trigger reconciliation.
-- The scheduler calls the plugin's **authenticated** Kandev webhook using a
-  dedicated workspace-viewer account's PAT. Each callback reads one task using
-  its live caller context. Detached Host reads are not authorized under workspace
-  collaboration; events are only wake-up hints, never an ingestion identity.
+- The scheduler calls the plugin's **authenticated** Kandev webhook. With Kandev
+  authentication enabled it sends a dedicated workspace-viewer account's PAT; with
+  authentication disabled, Kandev authorizes the call itself and no PAT is needed.
+  Each callback processes a bounded batch (about 15 s) using its live caller
+  context. Detached Host reads are not authorized under workspace collaboration;
+  events are only wake-up hints, never an ingestion identity.
 - Exact Host readers export normal workflow tasks, including failed/cancelled
-  archives and their stored user/agent messages across all sessions. Ephemeral
-  and workflowless/private automation conversations are excluded.
+  archives. Each export holds the request, state, dates, branches, pull requests
+  and the dated, attributed conversation: user/agent messages, agent plans and
+  clarification questions. Tool calls, thinking, logs and internal IDs are left
+  out so the extraction LLM only sees decision evidence. Ephemeral and
+  workflowless/private automation conversations are excluded.
 - A task has one stable document ID. Sanitized exports, hashes and operation UUIDs
-  are saved privately before submission. Replays reuse the same UUID; corrections
-  and reopening replace the document after the preceding operation finishes.
-- Acceptance is not completion. Failed extraction is retried as a replacement;
-  cancellation requires operator recovery because stopping work is cooperative.
-- The `recall` tool selects the bank from Kandev's verified workspace context and
-  checks each returned source task against the caller's current access. It returns
-  dated source facts, not consolidated observations that could mix task audiences.
+  are saved privately before submission; the export is dropped locally once
+  Hindsight completes it. Replays reuse the same UUID; corrections and reopening
+  replace the document after the preceding operation finishes. Unchanged tasks
+  are skipped by their Kandev revision without re-reading the transcript.
+- Acceptance is not completion. A failed operation is retried as a replacement
+  with backoff (15 minutes doubling to 24 hours), or immediately if the task
+  changes. Cancellation requires operator recovery because stopping work is
+  cooperative. Failures are logged per task.
+- The `recall` tool selects the bank from Kandev's verified workspace context,
+  requires the caller to be able to read task conversations, and checks each
+  returned source task against the caller's current access. Facts from deleted
+  or inaccessible tasks, or from another instance, are withheld and counted. It
+  returns dated source facts, not consolidated observations that could mix task
+  audiences.
 
 Kandev remains authoritative. Archival, workflow completion, PR merge and production
 deployment are distinct. Save validation/review evidence in durable Kandev messages
@@ -68,7 +80,7 @@ In **Settings → Plugins → Hindsight Task Memory**, configure:
 | --- | --- |
 | `instance_id` | Stable, non-secret identity for this Kandev installation. |
 | `kandev_url` | Kandev base URL reachable from the plugin, including a proxy prefix if needed. |
-| `kandev_pat` | Dedicated viewer account PAT; stored as secret configuration. |
+| `kandev_pat` | Dedicated viewer account PAT; required only when Kandev authentication is enabled. Stored as secret configuration. |
 | `hindsight_url` | Private Hindsight API base URL. |
 | `api_key` | Hindsight writer key; stored as secret configuration. |
 | `banks` | Explicit mapping such as `{"workspace-uuid":"homelab-memory"}`; one bank per workspace. |
@@ -116,9 +128,11 @@ install the plugin or change running tasks/services.
 
 ## Recovery and limits
 
-Synchronization records and sanitized source exports live under
-`KANDEV_PLUGIN_DATA_DIR/sync`, with directory mode 0700 and file mode 0600.
-Back up this directory together with PostgreSQL and original Kandev records.
+Synchronization records live under `KANDEV_PLUGIN_DATA_DIR/sync`, with directory
+mode 0700 and file mode 0600. Pending records hold the sanitized export until
+Hindsight completes it. Back up this directory together with PostgreSQL and
+original Kandev records. A lock file serialises the overlapping processes of an
+upgrade.
 Kandev removes plugin data on uninstall: preserve it before removal. Do not change
 the instance identity or remap an existing workspace bank without a deliberate
 migration; incompatible records fail closed.
@@ -135,8 +149,8 @@ Exact read snapshots are bounded (200 rows/page, 5,000 entries or 8 MiB/snapshot
 Inventory is partitioned by existing workflows and transcripts by session;
 oversized partitions fail instead of truncating. Separate resource snapshots are
 not a transactional task-wide snapshot. A changing task revision restarts export.
-Documents are bounded to 16 MiB for delivery. Single-task processing keeps updates
-ordered; a very large archive may take multiple scans.
+Documents are bounded to 16 MiB for delivery. Batches process tasks in order per
+workspace; a very large archive may take several batches or scans.
 
 Sanitization removes known credential forms, private XML blocks and both configured
 tokens before hashing/persistence. It cannot recognize every unlabelled or encoded

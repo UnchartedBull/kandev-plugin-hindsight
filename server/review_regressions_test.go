@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,13 +16,17 @@ func TestReopenedFailedRevisionRemainsEligible(t *testing.T) {
 	reconcile(t, eng)
 	mem.statuses[mem.calls[0].OperationID] = "completed"
 	reconcile(t, eng)
-	src.refs[0].Archived = false
+	src.refs[0].Archived, src.refs[0].Revision = false, "r2"
 	src.doc.Content = "Reopened: the first fix failed."
 	reconcile(t, eng)
 	mem.statuses[mem.calls[1].OperationID] = "failed"
 	if err := reconcileResult(eng); err == nil {
 		t.Fatal("failed reopened revision was acknowledged")
 	}
+	if err := reconcileResult(eng); !errors.Is(err, errRetryScheduled) || len(mem.calls) != 2 {
+		t.Fatal("unchanged failed revision was resubmitted without backoff")
+	}
+	src.refs[0].Revision = "r3"
 	src.doc.Content = "A later correction fixes the failed approach."
 	reconcile(t, eng)
 	if len(mem.calls) != 3 || mem.calls[2].Content != src.doc.Content || mem.calls[2].ID != mem.calls[0].ID {
@@ -43,11 +48,10 @@ func TestJSONOutcomeSurvivesSourcePersistenceAndDelivery(t *testing.T) {
 			t.Errorf("sanitization corrupted evidence JSON: %v", err)
 			return
 		}
-		if !strings.Contains(evidence.Description, "FAILED") || strings.Contains(evidence.Description, "example") || strings.Contains(evidence.Description, "private scratch") {
+		if !strings.Contains(evidence.Request, "FAILED") || strings.Contains(evidence.Request, "example") || strings.Contains(evidence.Request, "private scratch") {
 			t.Error("sanitization lost outcome or retained secret/private text")
 		}
 	}
-	check(doc.Content)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var envelope retainEnvelope
 		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
@@ -71,7 +75,7 @@ func TestJSONOutcomeSurvivesSourcePersistenceAndDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(record.Document.Content)
-	clean := sanitizeDocument(document{Content: `{"password":"example","outcome":"FAILED"}`})
+	clean := sanitizeDocumentSecrets(document{Content: `{"password":"example","outcome":"FAILED"}`})
 	var value map[string]string
 	if err := json.Unmarshal([]byte(clean.Content), &value); err != nil || value["password"] != redacted || value["outcome"] != "FAILED" {
 		t.Fatal("JSON credential keys leaked or outcome was lost")
@@ -115,5 +119,17 @@ func TestCorruptRecordDoesNotStarveOtherTasks(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != `{"broken":` {
 		t.Fatal("corrupt evidence record was overwritten")
+	}
+}
+
+func TestMissingBankIsNotMistakenForLostOperation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer server.Close()
+	client := testHindsightClient(t, server)
+	if _, err := client.Retain(t.Context(), "missing", testDocument()); err == nil || errors.Is(err, errOperationNotFound) {
+		t.Fatalf("retain 404 was treated as an unknown operation: %v", err)
+	}
+	if _, err := client.Operation(t.Context(), "bank", testOperationID); !errors.Is(err, errOperationNotFound) {
+		t.Fatalf("operation lookup 404 must allow replay: %v", err)
 	}
 }

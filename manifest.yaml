@@ -27,7 +27,6 @@ webhooks:
 agent_tools:
   - name: recall
     description: Recall historical task decisions and failures. Verify current source state before acting.
-    invocation_scope: workspace
     surfaces: [kanban-task, office-task]
     input_schema:
       type: object
@@ -57,7 +56,7 @@ config_schema:
     kandev_pat:
       type: string
       secret: true
-      title: Dedicated workspace-viewer account PAT
+      title: Dedicated workspace-viewer account PAT (required only when Kandev authentication is enabled)
     hindsight_url:
       type: string
       title: Hindsight API base URL
@@ -80,4 +79,4 @@ config_schema:
       type: boolean
       default: false
       title: Explicitly permit HTTP on a trusted private connection
-  required: [instance_id, kandev_url, kandev_pat, hindsight_url, api_key, banks]
+  required: [instance_id, kandev_url, hindsight_url, api_key, banks]

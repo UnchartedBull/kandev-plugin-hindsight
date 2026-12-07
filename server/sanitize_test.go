@@ -78,7 +78,7 @@ func TestSanitizeBenignEvidence(t *testing.T) {
 }
 
 func TestSanitizeDocumentAndLiteralCredential(t *testing.T) {
-	doc := document{ID: "stable-doc", OperationID: testOperationID, Content: "Decision: keep PostgreSQL. opaque-key", Context: "opaque-key", Metadata: map[string]string{"source_hash": "hash123", "title": "opaque-key", "password": "unknown-format", "source_url": "https://user:secret@example.org/task"}, Tags: []string{"opaque-key"}, ObservationScopes: [][]string{{"opaque-key"}}}
+	doc := document{ID: "stable-doc", OperationID: testOperationID, Content: "Decision: keep PostgreSQL. opaque-key", Context: "opaque-key", Metadata: map[string]string{"source_hash": "hash123", "title": "opaque-key", "password": "unknown-format", "source_url": "https://user:secret@example.org/task"}, Tags: []string{"opaque-key"}}
 	clean := sanitizeDocumentSecrets(doc, "opaque-key")
 	encoded, err := json.Marshal(clean)
 	if err != nil {
@@ -92,7 +92,7 @@ func TestSanitizeDocumentAndLiteralCredential(t *testing.T) {
 	if clean.ID != doc.ID || clean.Metadata["source_hash"] != "hash123" || clean.OperationID != testOperationID {
 		t.Fatal("changed source/recovery identity")
 	}
-	if doc.Metadata["title"] != "opaque-key" || doc.Tags[0] != "opaque-key" || doc.ObservationScopes[0][0] != "opaque-key" {
+	if doc.Metadata["title"] != "opaque-key" || doc.Tags[0] != "opaque-key" {
 		t.Fatal("sanitizer mutated caller-owned source")
 	}
 }

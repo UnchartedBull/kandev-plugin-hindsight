@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -171,7 +172,7 @@ func (s *sdkSource) Tasks(ctx context.Context, workspace string) ([]taskRef, err
 				return nil, errSourceRead
 			}
 			seen[task.ID] = true
-			tasks = append(tasks, taskRef{ID: task.ID, Archived: task.ArchivedAt != nil})
+			tasks = append(tasks, taskRef{ID: task.ID, Archived: task.ArchivedAt != nil, Revision: row.ResourceVersion})
 		}
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
@@ -218,40 +219,45 @@ func (s *sdkSource) Document(ctx context.Context, workspace, id string) (documen
 	if err != nil {
 		return document{}, err
 	}
+	/* Only fields that help fact extraction: opaque IDs, resource versions and boilerplate would become junk memories. */
 	evidence := taskEvidence{
-		TaskID: id, WorkspaceID: workspace, Title: task.Task.Title, Description: task.Task.Description,
-		WorkflowID: task.Task.WorkflowID, WorkflowStepID: task.Task.WorkflowStepID,
-		StoredTaskState: task.Task.State, CanonicalStatus: task.CanonicalStatus, StatusKnown: task.StatusKnown,
-		ExecutionState: task.ExecutionState, DeploymentStatus: "not evidenced; task/workflow/PR state does not establish deployment or success",
-		CreatedAt: task.Task.CreatedAt, UpdatedAt: task.Task.UpdatedAt, StartedAt: task.Task.StartedAt,
-		CompletedAt: task.Task.CompletedAt, ArchivedAt: task.Task.ArchivedAt, ResourceVersion: task.ResourceVersion,
-		EvidenceGaps: []string{"SDK provides no task-plan or artifact reader; these sources are not exported", "Only stored user/agent conversational messages are evidence; system, private reasoning, and tool-event payloads are excluded", "Separate exact resource snapshots are not a transactional task-wide snapshot"},
+		Title: task.Task.Title, Request: task.Task.Description, State: task.Task.State,
+		Created: task.Task.CreatedAt, Started: sourceDate(task.Task.StartedAt),
+		Completed: sourceDate(task.Task.CompletedAt), Archived: sourceDate(task.Task.ArchivedAt),
 	}
 	for _, repo := range task.Task.Repositories {
-		evidence.Repositories = append(evidence.Repositories, repositoryEvidence{RepositoryID: repo.RepositoryID, BaseBranch: repo.BaseBranch, CheckoutBranch: repo.CheckoutBranch})
+		if repo.CheckoutBranch != "" || repo.BaseBranch != "" {
+			evidence.Branches = append(evidence.Branches, branchEvidence{Branch: repo.CheckoutBranch, Base: repo.BaseBranch})
+		}
 	}
 	for _, pr := range task.Task.PullRequests {
-		evidence.PullRequests = append(evidence.PullRequests, pullRequestEvidence{Number: pr.Number, URL: pr.URL, Title: pr.Title, State: pr.State, HeadBranch: pr.HeadBranch, BaseBranch: pr.BaseBranch, Provider: pr.Provider, MergedAt: pr.MergedAt, ClosedAt: pr.ClosedAt})
+		evidence.PullRequests = append(evidence.PullRequests, pullRequestEvidence{URL: pr.URL, Title: pr.Title, State: pr.State, Merged: sourceDate(pr.MergedAt), Closed: sourceDate(pr.ClosedAt)})
 	}
-	sort.Slice(evidence.Repositories, func(i, j int) bool {
-		a, b := evidence.Repositories[i], evidence.Repositories[j]
-		return cmp.Or(cmp.Compare(a.RepositoryID, b.RepositoryID), cmp.Compare(a.BaseBranch, b.BaseBranch), cmp.Compare(a.CheckoutBranch, b.CheckoutBranch)) < 0
+	sort.Slice(evidence.Branches, func(i, j int) bool {
+		a, b := evidence.Branches[i], evidence.Branches[j]
+		return cmp.Or(cmp.Compare(a.Branch, b.Branch), cmp.Compare(a.Base, b.Base)) < 0
 	})
-	sort.Slice(evidence.PullRequests, func(i, j int) bool {
-		a, b := evidence.PullRequests[i], evidence.PullRequests[j]
-		return cmp.Or(cmp.Compare(a.URL, b.URL), cmp.Compare(a.Number, b.Number), cmp.Compare(a.Title, b.Title), cmp.Compare(a.State, b.State), cmp.Compare(a.HeadBranch, b.HeadBranch), cmp.Compare(a.BaseBranch, b.BaseBranch), cmp.Compare(a.Provider, b.Provider), cmp.Compare(sourceDate(a.MergedAt), sourceDate(b.MergedAt)), cmp.Compare(sourceDate(a.ClosedAt), sourceDate(b.ClosedAt))) < 0
-	})
+	sort.Slice(evidence.PullRequests, func(i, j int) bool { return evidence.PullRequests[i].URL < evidence.PullRequests[j].URL })
 	seenSessions := make(map[string]bool)
 	seenMessages := make(map[string]bool)
+	type datedMessage struct {
+		date time.Time
+		id   string
+		msg  messageEvidence
+	}
 	var chronological []datedMessage
 	for _, session := range sessions {
 		if session.Session.ID == "" || session.Session.TaskID != id || session.ResourceVersion == "" || seenSessions[session.Session.ID] {
 			return document{}, errSourceRead
 		}
 		seenSessions[session.Session.ID] = true
-		evidence.Sessions = append(evidence.Sessions, sessionEvidence{ID: session.Session.ID, Agent: session.Session.AgentDisplayName, Profile: session.Session.AgentProfileName, Model: session.Session.Model, State: session.Session.State, ExecutionState: session.ExecutionState, StartedAt: session.Session.StartedAt, EndedAt: session.Session.EndedAt, ResourceVersion: session.ResourceVersion})
+		agent := cmp.Or(session.Session.AgentDisplayName, session.Session.AgentProfileName, "agent")
+		if session.Session.Model != "" {
+			agent += " (" + session.Session.Model + ")"
+		}
 		messages, err := sourcePages(ctx, workspace, func(request string, page pluginsdk.ExactReadPage) ([]pluginsdk.ExactMessageObservation, pluginsdk.ExactReadPageInfo, error) {
-			result, err := s.queries.ListSanitizedMessages(ctx, pluginsdk.ExactMessageQuery{RequestID: request, WorkspaceID: workspace, Filter: pluginsdk.MessageFilter{TaskIDs: []string{id}, SessionIDs: []string{session.Session.ID}}, Page: page})
+			/* Filtering host-side keeps tool chatter out of the 5,000-row/8 MiB snapshot budget. */
+			result, err := s.queries.ListSanitizedMessages(ctx, pluginsdk.ExactMessageQuery{RequestID: request, WorkspaceID: workspace, Filter: pluginsdk.MessageFilter{TaskIDs: []string{id}, SessionIDs: []string{session.Session.ID}, Types: conversationTypes}, Page: page})
 			return result.Items, result.PageInfo, err
 		})
 		if err != nil {
@@ -263,27 +269,30 @@ func (s *sdkSource) Document(ctx context.Context, workspace, id string) (documen
 				return document{}, errSourceRead
 			}
 			seenMessages[m.ID] = true
-			if (m.Type != "" && m.Type != "message") || (m.AuthorType != "user" && m.AuthorType != "agent") {
+			if !slices.Contains(conversationTypes, cmp.Or(m.Type, "message")) || (m.AuthorType != "user" && m.AuthorType != "agent") || strings.TrimSpace(m.Content) == "" {
 				continue
 			}
 			date, err := time.Parse(time.RFC3339Nano, m.CreatedAt)
 			if err != nil {
 				return document{}, errSourceRead
 			}
-			chronological = append(chronological, datedMessage{date: date, evidence: messageEvidence{ID: m.ID, SessionID: m.SessionID, Author: m.AuthorType, Agent: session.Session.AgentDisplayName, CreatedAt: m.CreatedAt, Content: m.Content, ResourceVersion: row.ResourceVersion}})
+			from := "user"
+			if m.AuthorType == "agent" {
+				from = agent
+			}
+			chronological = append(chronological, datedMessage{date: date, id: m.ID, msg: messageEvidence{At: m.CreatedAt, From: from, Kind: strings.TrimPrefix(cmp.Or(m.Type, "message"), "message"), Text: m.Content}})
 		}
 	}
-	sort.Slice(evidence.Sessions, func(i, j int) bool { return evidence.Sessions[i].ID < evidence.Sessions[j].ID })
 	sort.Slice(chronological, func(i, j int) bool {
 		if chronological[i].date.Equal(chronological[j].date) {
-			return chronological[i].evidence.ID < chronological[j].evidence.ID
+			return chronological[i].id < chronological[j].id
 		}
 		return chronological[i].date.Before(chronological[j].date)
 	})
 	for _, message := range chronological {
-		evidence.Messages = append(evidence.Messages, message.evidence)
+		evidence.Conversation = append(evidence.Conversation, message.msg)
 	}
-	// A reopened/corrected task must restart, never combine its old title/state with new attempts.
+	/* A task that changed mid-read must be re-read whole, never mixed across revisions. */
 	current, err := s.task(ctx, workspace, id)
 	if err != nil {
 		return document{}, err
@@ -291,67 +300,55 @@ func (s *sdkSource) Document(ctx context.Context, workspace, id string) (documen
 	if current.ResourceVersion != task.ResourceVersion {
 		return document{}, errSourceRead
 	}
-	data, err := json.Marshal(evidence)
-	if err != nil {
+	if _, err := time.Parse(time.RFC3339Nano, task.Task.UpdatedAt); err != nil {
 		return document{}, errSourceRead
 	}
-	data, err = sanitizeEvidenceJSON(data, s.cfg.APIKey, s.cfg.KandevPAT)
+	data, err := json.Marshal(evidence)
 	if err != nil {
 		return document{}, errSourceRead
 	}
 	identity, _ := json.Marshal([]string{s.cfg.InstanceID, workspace, id})
 	hash := sha256.Sum256(identity)
-	tags := []string{"source:kandev", "evidence:historical-task"}
-	var scopes [][]string
-	seenRepos := make(map[string]bool)
-	for _, repo := range evidence.Repositories {
-		if repo.RepositoryID == "" || seenRepos[repo.RepositoryID] {
-			continue
-		}
-		seenRepos[repo.RepositoryID] = true
-		key, _ := json.Marshal([]string{s.cfg.InstanceID, repo.RepositoryID})
-		repoHash := sha256.Sum256(key)
-		tag := "repository:" + hex.EncodeToString(repoHash[:])
-		tags = append(tags, tag)
-		scopes = append(scopes, []string{tag})
-	}
-	if _, err := time.Parse(time.RFC3339Nano, task.Task.UpdatedAt); err != nil {
-		return document{}, errSourceRead
-	}
-	return sanitizeDocument(document{ID: "kandev-" + hex.EncodeToString(hash[:]), Content: string(data), Timestamp: task.Task.UpdatedAt,
-		Context:  "Historical Kandev task source evidence. Messages are attributed claims, not autonomous agent facts; workflow completion, archival, PR merge, and deployment are distinct. Do not infer success or deployment.",
-		Metadata: map[string]string{"instance_id": s.cfg.InstanceID, "workspace_id": workspace, "task_id": id, "source_url": s.sourceURL, "source_revision": task.ResourceVersion}, Tags: tags, ObservationScopes: scopes}), nil
+	return document{ID: "kandev-" + hex.EncodeToString(hash[:]), Content: string(data), Timestamp: task.Task.UpdatedAt,
+		Context:  "Archived Kandev task: the original request and its user/agent conversation. Agent messages are claims made during the work. Workflow state, archival and pull-request state do not prove success or production deployment.",
+		Metadata: map[string]string{"instance_id": s.cfg.InstanceID, "workspace_id": workspace, "task_id": id, "source_url": s.sourceURL, "source_revision": task.ResourceVersion},
+		Tags:     []string{"source:kandev"}}, nil
 }
 
-// Explicit allowlists keep arbitrary task metadata, raw event bodies, and internal IDs out.
+/* Readable for the extraction LLM; JSON keeps per-value sanitization exact in sanitizeDocumentSecrets. */
+var conversationTypes = []string{"message", "clarification_request", "agent_plan"}
+
 type taskEvidence struct {
-	TaskID, WorkspaceID, Title, Description                      string
-	WorkflowID, WorkflowStepID, StoredTaskState, CanonicalStatus string
-	StatusKnown                                                  bool
-	ExecutionState, DeploymentStatus                             string
-	CreatedAt, UpdatedAt, ResourceVersion                        string
-	StartedAt, CompletedAt, ArchivedAt                           *string
-	Repositories                                                 []repositoryEvidence
-	PullRequests                                                 []pullRequestEvidence
-	Sessions                                                     []sessionEvidence
-	Messages                                                     []messageEvidence
-	EvidenceGaps                                                 []string
+	Title        string                `json:"title"`
+	Request      string                `json:"request,omitempty"`
+	State        string                `json:"state"`
+	Created      string                `json:"created,omitempty"`
+	Started      string                `json:"started,omitempty"`
+	Completed    string                `json:"completed,omitempty"`
+	Archived     string                `json:"archived,omitempty"`
+	Branches     []branchEvidence      `json:"branches,omitempty"`
+	PullRequests []pullRequestEvidence `json:"pull_requests,omitempty"`
+	Conversation []messageEvidence     `json:"conversation,omitempty"`
 }
 
-type repositoryEvidence struct{ RepositoryID, BaseBranch, CheckoutBranch string }
+type branchEvidence struct {
+	Branch string `json:"branch,omitempty"`
+	Base   string `json:"base,omitempty"`
+}
+
 type pullRequestEvidence struct {
-	Number                                              int64
-	URL, Title, State, HeadBranch, BaseBranch, Provider string
-	MergedAt, ClosedAt                                  *string
+	URL    string `json:"url"`
+	Title  string `json:"title,omitempty"`
+	State  string `json:"state,omitempty"`
+	Merged string `json:"merged,omitempty"`
+	Closed string `json:"closed,omitempty"`
 }
-type sessionEvidence struct {
-	ID, Agent, Profile, Model, State, ExecutionState, StartedAt, ResourceVersion string
-	EndedAt                                                                      *string
-}
-type messageEvidence struct{ ID, SessionID, Author, Agent, CreatedAt, Content, ResourceVersion string }
-type datedMessage struct {
-	date     time.Time
-	evidence messageEvidence
+
+type messageEvidence struct {
+	At   string `json:"at"`
+	From string `json:"from"`
+	Kind string `json:"kind,omitempty"`
+	Text string `json:"text"`
 }
 
 func sourceDate(value *string) string {

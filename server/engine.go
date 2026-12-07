@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"syscall"
+	"time"
 )
 
 type syncRecord struct {
@@ -21,19 +23,33 @@ type syncRecord struct {
 	Task          string   `json:"task"`
 	Bank          string   `json:"bank"`
 	Document      document `json:"document"`
+	SourceKey     string   `json:"source_key"`
 	PendingHash   string   `json:"pending_hash"`
 	CompletedHash string   `json:"completed_hash"`
 	OperationID   string   `json:"operation_id"`
 	Submitting    bool     `json:"submitting"`
+	Failures      int      `json:"failures"`
+	RetryAfter    string   `json:"retry_after"`
 }
+
+const (
+	/* Bump when rendering or sanitization changes so unchanged tasks are re-exported once. */
+	exportFormat = "v2"
+	/* Leaves headroom under the 25 s handler deadline for the task already in flight. */
+	batchBudget = 15 * time.Second
+)
+
+var errRetryScheduled = errors.New("Hindsight ingestion failed; a retry is scheduled with backoff")
 
 type engine struct {
 	cfg     config
 	source  source
-	cursors map[string]string
 	memory  memory
 	dir     string
+	budget  time.Duration
 	mu      sync.Mutex
+	cursors map[string]string
+	lock    *os.File
 }
 
 func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) {
@@ -50,7 +66,11 @@ func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) 
 	if err := os.Chmod(dir, 0700); err != nil {
 		return nil, errors.New("cannot protect plugin state directory")
 	}
-	return &engine{cfg: cfg, source: src, memory: mem, dir: dir}, nil
+	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, errors.New("cannot open plugin state lock")
+	}
+	return &engine{cfg: cfg, source: src, memory: mem, dir: dir, budget: batchBudget, lock: lock}, nil
 }
 
 func (e *engine) recordPath(workspace, task string) string {
@@ -126,10 +146,15 @@ func (e *engine) save(r syncRecord) error {
 	return nil
 }
 
+/* ReconcileNext advances one bounded batch; the caller repeats while it reports more work. */
 func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, error) {
-	/* ponytail: one task per live invocation; shard only if archive throughput requires it. */
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	/* Upgrades briefly overlap two plugin processes on one data directory; only one may touch the ledger. */
+	if err := syscall.Flock(int(e.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return false, errors.New("another plugin process is reconciling; retrying on the next scan")
+	}
+	defer syscall.Flock(int(e.lock.Fd()), syscall.LOCK_UN)
 	if e.cfg.Banks[workspace] == "" {
 		return false, errors.New("workspace is not configured for export")
 	}
@@ -144,27 +169,36 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 	if e.cursors == nil {
 		e.cursors = make(map[string]string)
 	}
+	deadline := time.Now().Add(e.budget)
+	var failures []error
+	worked := false
 	for _, task := range tasks {
 		if task.ID <= e.cursors[workspace] {
 			continue
 		}
+		if worked && (ctx.Err() != nil || time.Now().After(deadline)) {
+			return true, errors.Join(failures...)
+		}
+		e.cursors[workspace] = task.ID
 		r, err := e.load(workspace, task.ID)
 		if err != nil {
-			e.cursors[workspace] = task.ID
-			return true, err
+			failures = append(failures, fmt.Errorf("task %s: %w", task.ID, err))
+			continue
 		}
 		if !task.Archived && r.Document.ID == "" {
 			continue
 		}
-		err = e.reconcileTask(ctx, r)
-		e.cursors[workspace] = task.ID
-		return true, err
+		key := fmt.Sprintf("%s|%s|%t", exportFormat, task.Revision, task.Archived)
+		worked = true
+		if err := e.reconcileTask(ctx, r, key); err != nil {
+			failures = append(failures, fmt.Errorf("task %s: %w", task.ID, err))
+		}
 	}
 	e.cursors[workspace] = ""
-	return false, nil
+	return false, errors.Join(failures...)
 }
 
-func (e *engine) reconcileTask(ctx context.Context, r syncRecord) error {
+func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string) error {
 	if r.PendingHash != "" {
 		if r.OperationID == "" {
 			return errors.New("pending synchronization record has no operation identity")
@@ -188,26 +222,36 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord) error {
 		switch op.Status {
 		case "completed":
 			r.CompletedHash = r.PendingHash
-			r.PendingHash, r.OperationID = "", ""
-			r.Submitting = false
+			/* Hindsight keeps the source text; only the identity is needed to remember the task was exported. */
+			r.Document = document{ID: r.Document.ID}
+			r.PendingHash, r.OperationID, r.Submitting = "", "", false
+			r.Failures, r.RetryAfter = 0, ""
 			if err := e.save(r); err != nil {
 				return err
 			}
 		case "cancelled":
 			return errors.New("cancelled ingestion requires operator recovery after confirming all work has stopped")
 		case "failed":
-			/* Failed retains can contain partial facts; a fresh replacement cleans them on the next pass. */
-			r.PendingHash, r.OperationID = "", ""
+			/* Hindsight already retried internally; back off so a broken revision doesn't monopolise the memory LLM. */
+			r.Failures++
+			r.RetryAfter = time.Now().Add(min(15*time.Minute<<min(r.Failures-1, 7), 24*time.Hour)).UTC().Format(time.RFC3339)
+			r.PendingHash, r.OperationID, r.Submitting = "", "", false
 			r.CompletedHash = ""
-			r.Submitting = false
 			if err := e.save(r); err != nil {
 				return err
 			}
-			return errors.New("Hindsight ingestion failed; the source remains queued for replacement")
 		case "pending", "processing":
 			return nil
 		default:
 			return errors.New("unknown Hindsight operation status")
+		}
+	}
+	if key == r.SourceKey {
+		if r.CompletedHash != "" {
+			return nil
+		}
+		if retryAfter, err := time.Parse(time.RFC3339, r.RetryAfter); err == nil && time.Now().Before(retryAfter) {
+			return errRetryScheduled
 		}
 	}
 	doc, err := e.source.Document(ctx, r.Workspace, r.Task)
@@ -226,7 +270,8 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord) error {
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 	if hash == r.CompletedHash {
-		return nil
+		r.SourceKey = key
+		return e.save(r)
 	}
 	doc.Metadata["source_hash"] = hash
 	opID, err := newOperationID()
@@ -237,7 +282,7 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord) error {
 	if err := validateRetainSize(doc); err != nil {
 		return err
 	}
-	r.Document, r.PendingHash, r.OperationID, r.Submitting = doc, hash, opID, true
+	r.Document, r.SourceKey, r.PendingHash, r.OperationID, r.Submitting = doc, key, hash, opID, true
 	if err := e.save(r); err != nil {
 		return err
 	}

@@ -18,7 +18,7 @@ func TestConfigRequiresExplicitSecureWorkspaceMapping(t *testing.T) {
 	}
 	for _, mutation := range []map[string]any{
 		{"instance_id": ""},
-		{"kandev_pat": ""},
+		{"kandev_pat": "line\nbreak"},
 		{"kandev_url": "https://kandev.example?"},
 		{"banks": map[string]string{}},
 		{"banks": map[string]string{"one": "shared", "two": "shared"}},
@@ -58,7 +58,7 @@ func TestRecallUsesHostWorkspaceAndWorksWithoutLLM(t *testing.T) {
 			t.Errorf("incorrect recall budget/query: %#v", req)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"results":[{"text":"Authentication remained enabled because disabling it did not fix routing.","document_id":"task-doc","metadata":{"workspace_id":"workspace","task_id":"task","source_url":"https://kandev.example"}}]}`))
+		w.Write([]byte(`{"results":[{"text":"Authentication remained enabled because disabling it did not fix routing.","document_id":"task-doc","metadata":{"instance_id":"instance","workspace_id":"workspace","task_id":"task","source_url":"https://kandev.example"}}]}`))
 	}))
 	defer server.Close()
 	cfg := config{HindsightURL: server.URL, APIKey: "test-key", AllowInsecureHTTP: true, Banks: map[string]string{"workspace": "bank"}}
@@ -100,8 +100,12 @@ func TestRecallUsesHostWorkspaceAndWorksWithoutLLM(t *testing.T) {
 		t.Fatal("denied recall reached Hindsight")
 	}
 	queries.failure = "cross-workspace"
-	if result, err := p.InvokeAgentTool(context.Background(), req); err == nil || result != nil {
-		t.Fatal("revoked or inconsistent source access leaked historical facts")
+	result, err = p.InvokeAgentTool(context.Background(), req)
+	if err != nil {
+		t.Fatal("one inaccessible source task broke recall for every other memory")
+	}
+	if facts, _ := result.StructuredContent["results"].([]map[string]any); len(facts) != 0 || result.StructuredContent["withheld"] != 1 {
+		t.Fatalf("revoked or inconsistent source access leaked historical facts: %+v", result.StructuredContent)
 	}
 }
 

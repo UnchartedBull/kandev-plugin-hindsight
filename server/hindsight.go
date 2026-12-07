@@ -87,10 +87,7 @@ func (c *hindsightClient) request(ctx context.Context, method, endpoint string, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusNotFound {
-			return errOperationNotFound
-		}
-		return fmt.Errorf("Hindsight returned HTTP %d", resp.StatusCode)
+		return statusError(resp.StatusCode)
 	}
 	data, err = io.ReadAll(io.LimitReader(resp.Body, maxHindsightBody+1))
 	if err != nil {
@@ -147,7 +144,12 @@ func (c *hindsightClient) getOperation(ctx context.Context, bank, id string) (hi
 		return response, errors.New("operation requires bank and ID")
 	}
 	suffix := "/operations/" + url.PathEscape(id)
-	if err := c.request(ctx, http.MethodGet, c.endpoint(bank, suffix), nil, &response); err != nil {
+	err := c.request(ctx, http.MethodGet, c.endpoint(bank, suffix), nil, &response)
+	/* Only a lookup miss means "never accepted"; a 404 from retain or recall (e.g. a missing bank) must surface as-is. */
+	if errors.Is(err, statusError(http.StatusNotFound)) {
+		return response, errOperationNotFound
+	}
+	if err != nil {
 		return response, err
 	}
 	if response.ID != id {
@@ -273,3 +275,7 @@ func validateRetainSize(doc document) error {
 	}
 	return nil
 }
+
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("Hindsight returned HTTP %d", int(e)) }

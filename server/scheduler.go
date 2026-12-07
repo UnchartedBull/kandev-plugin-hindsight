@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -26,7 +28,8 @@ func scheduleReconciliation(ctx context.Context, cfg config) error {
 	if err != nil {
 		return errors.New("invalid Kandev reconciliation URL")
 	}
-	client := &http.Client{Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	/* Outlives the handler's own deadline so a slow batch reports its result instead of a client timeout. */
+	client := &http.Client{Timeout: requestTimeout + 10*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	workspaces := make([]string, 0, len(cfg.Banks))
 	for workspace := range cfg.Banks {
 		workspaces = append(workspaces, workspace)
@@ -43,7 +46,9 @@ func scheduleReconciliation(ctx context.Context, cfg config) error {
 			if err != nil {
 				return errors.New("cannot create authenticated reconciliation request")
 			}
-			req.Header.Set("Authorization", "Bearer "+cfg.KandevPAT)
+			if cfg.KandevPAT != "" {
+				req.Header.Set("Authorization", "Bearer "+cfg.KandevPAT)
+			}
 			req.Header.Set("Content-Type", "application/json")
 			response, err := client.Do(req)
 			if err != nil {
@@ -116,6 +121,10 @@ func (p *hindsightPlugin) HandleWebhook(ctx context.Context, req *pluginsdk.Webh
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	more, err := eng.ReconcileNext(ctx, input.Workspace)
+	if err != nil {
+		/* Errors are generic by construction: no source text, credentials or upstream bodies. */
+		log.Printf("Hindsight reconciliation for workspace %s: %v", input.Workspace, err)
+	}
 	body, _ := json.Marshal(reconcileReply{More: more, Retry: err != nil})
 	return &pluginsdk.WebhookResponse{Status: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: body}, nil
 }
