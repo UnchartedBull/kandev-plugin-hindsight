@@ -98,7 +98,7 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
         }
         const binding = key === "banks.set" ? { bank: input.body.bank, enabled: input.body.enabled, exported: false } : null;
         return Promise.resolve({
-          created: key === "banks.create" ? "kandev-0123456789abcdef" : undefined,
+          created: key === "banks.create" ? input.body.bank : undefined,
           binding,
           banks: [
             { id: "homelab", label: "Homelab", supported: true },
@@ -150,11 +150,11 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
 
   const creator = find(tree, "CreateBank");
   const renderCreator = () => rt.render(creator.type, creator.props);
-  find(renderCreator(), "Input").props.onChange({ target: { value: " Fresh bank " } });
+  find(renderCreator(), "Input").props.onChange({ target: { value: " homelab-memory " } });
   find(renderCreator(), "Button").props.onClick();
   await tick();
-  assert.deepEqual(plain(calls.at(-1)), ["banks.create", { workspaceId: "ws-1", body: { name: "Fresh bank" } }]);
-  assert.equal(find(render(), "Combobox").props.value, "kandev-0123456789abcdef", "a created bank becomes the unsaved choice");
+  assert.deepEqual(plain(calls.at(-1)), ["banks.create", { workspaceId: "ws-1", body: { bank: "homelab-memory" } }]);
+  assert.equal(find(render(), "Combobox").props.value, "homelab-memory", "a created bank becomes the unsaved choice");
   assert.equal(contributor.isDirty, true);
 
   const tester = find(render(), "ConnectionTest");

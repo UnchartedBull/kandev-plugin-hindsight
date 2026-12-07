@@ -2,14 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/kdlbs/kandev/pluginsdk"
@@ -107,20 +104,13 @@ func TestWebhookProbeDoesNoWork(t *testing.T) {
 	}
 }
 
-func TestConcurrentBankCreationNeverTargetsAnExistingBank(t *testing.T) {
+func TestCreateBankUsesChosenIDAndRefusesExisting(t *testing.T) {
 	eng, _, _ := engineFixture(t)
-	var mu sync.Mutex
-	puts := map[string]string{}
+	var puts []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPut:
-			var body map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Error(err)
-			}
-			mu.Lock()
-			puts[r.URL.EscapedPath()] = body["name"]
-			mu.Unlock()
+			puts = append(puts, r.URL.EscapedPath())
 			fmt.Fprint(w, `{}`)
 		case http.MethodGet:
 			fmt.Fprint(w, `{"banks":[{"bank_id":"bank"}],"total":1,"limit":1000,"offset":0}`)
@@ -130,34 +120,16 @@ func TestConcurrentBankCreationNeverTargetsAnExistingBank(t *testing.T) {
 	}))
 	defer server.Close()
 	p := &hindsightPlugin{engine: eng, client: testHindsightClient(t, server)}
-	for _, body := range []string{`{"name":""}`, `{"name":"tab\there"}`, `{"bank":"bank"}`} {
+	for _, body := range []string{`{"bank":""}`, `{"bank":"../x"}`, `{"name":"Homelab"}`} {
 		if status, _ := invoke(t, p, "banks.create", body); status != http.StatusBadRequest {
 			t.Fatalf("%s status %d", body, status)
 		}
 	}
-	const n = 8
-	created := make([]string, n)
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			resp, err := p.HandleAction(context.Background(), &pluginsdk.PluginActionRequest{ActionKey: "banks.create", Context: pluginsdk.VerifiedActionContext{WorkspaceID: "workspace"}, Body: []byte(`{"name":" Same name "}`)})
-			var out struct{ Created string }
-			if err != nil || json.Unmarshal(resp.Body, &out) != nil {
-				t.Error(err)
-			}
-			created[i] = out.Created
-		}()
+	if status, _ := invoke(t, p, "banks.create", `{"bank":"bank"}`); status != http.StatusConflict || len(puts) != 0 {
+		t.Fatalf("existing bank was rewritten: %d %v", status, puts)
 	}
-	wg.Wait()
-	if len(puts) != n {
-		t.Fatalf("concurrent creates collided or were lost: %v", puts)
-	}
-	idPattern := regexp.MustCompile(`^kandev-[0-9a-f]{16}$`)
-	for _, id := range created {
-		if !idPattern.MatchString(id) || puts["/gateway%2Ftenant/v1/default/banks/"+id] != "Same name" {
-			t.Fatalf("created %q not written as its own bank: %v", id, puts)
-		}
+	status, out := invoke(t, p, "banks.create", `{"bank":"homelab-memory"}`)
+	if status != http.StatusOK || out["created"] != "homelab-memory" || len(puts) != 1 || puts[0] != "/gateway%2Ftenant/v1/default/banks/homelab-memory" {
+		t.Fatalf("create = %d %v %v", status, out, puts)
 	}
 }

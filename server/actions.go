@@ -3,16 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -80,30 +75,25 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 		return p.bankSettings(ctx, eng, client, workspace, "")
 	case "banks.create":
 		var input struct {
-			Name string `json:"name"`
+			Bank string `json:"bank"`
 		}
 		decoder := json.NewDecoder(bytes.NewReader(req.Body))
 		decoder.DisallowUnknownFields()
-		name := ""
-		if decoder.Decode(&input) == nil && decoder.Decode(new(any)) == io.EOF {
-			name = strings.TrimSpace(input.Name)
+		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !identityPattern.MatchString(input.Bank) {
+			return actionError(http.StatusBadRequest, "bank IDs use letters, digits, dot, dash and underscore (up to 128)"), nil
 		}
-		if name == "" || len(name) > 200 || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-			return actionError(http.StatusBadRequest, "give the bank a name of up to 200 characters"), nil
+		matches, _, err := client.Banks(ctx, input.Bank)
+		if err != nil {
+			return actionError(http.StatusBadGateway, "Hindsight bank lookup failed"), nil
 		}
-		/*
-			Hindsight has no create-only call: PUT also rewrites an existing bank, and a lookup first would race.
-			A random ID makes the PUT land on an existing bank only with negligible probability.
-		*/
-		var suffix [8]byte
-		if _, err := rand.Read(suffix[:]); err != nil {
-			return nil, errors.New("cannot generate bank ID")
+		if containsBank(matches, input.Bank) {
+			return actionError(http.StatusConflict, "that bank already exists; choose it from the list"), nil
 		}
-		id := "kandev-" + hex.EncodeToString(suffix[:])
-		if err := client.CreateBank(ctx, id, name); err != nil {
+		/* ponytail: check-then-PUT; Hindsight has no create-only call, so a bank created in between would get default settings. Fine for one admin. */
+		if err := client.CreateBank(ctx, input.Bank); err != nil {
 			return actionError(http.StatusBadGateway, "Hindsight did not create the bank"), nil
 		}
-		return p.bankSettings(ctx, eng, client, workspace, id)
+		return p.bankSettings(ctx, eng, client, workspace, input.Bank)
 	}
 	return actionError(http.StatusNotFound, "unknown action"), nil
 }

@@ -28,7 +28,7 @@
       check_settings: "Plugin settings",
       check_hindsight: "Hindsight URL and API key",
       check_kandev: "Kandev URL and viewer PAT",
-      newBankName: "New bank name",
+      newBankId: "New bank ID",
       createBank: "Create bank",
       createFailed: "Could not create the bank.",
     },
@@ -113,7 +113,7 @@
       var setStatus = statusState[1];
       function create() {
         setStatus({ busy: true });
-        host.api.invokeAction("banks.create", { workspaceId: props.workspaceId, body: { name: name.trim() } }).then(
+        host.api.invokeAction("banks.create", { workspaceId: props.workspaceId, body: { bank: name.trim() } }).then(
           function (settings) {
             setStatus(null);
             setName("");
@@ -131,8 +131,8 @@
           "div",
           { className: "flex items-center gap-2" },
           h(ui.Input, {
-            "aria-label": t("newBankName"),
-            placeholder: t("newBankName"),
+            "aria-label": t("newBankId"),
+            placeholder: t("newBankId"),
             value: name,
             onChange: function (event) {
               setName(event.target.value);
