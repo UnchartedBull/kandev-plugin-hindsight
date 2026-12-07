@@ -37,10 +37,26 @@ Give your Kandev agents a memory. This plugin copies archived Kandev tasks
    | *Advanced:* Allow plain HTTP | Only for a trusted private network host; secrets travel unencrypted. |
 
 4. Open **Settings → Integrations → Hindsight**, pick a workspace, then pick or
-   create a bank and save. **Test connection** checks the settings, the Hindsight
-   key and that the plugin can reach Kandev with the PAT.
+   create a bank and save. **Test connection** there checks the settings, the
+   Hindsight key and that the plugin can reach Kandev with the PAT. Only Kandev
+   administrators can use this page.
 
-Only Kandev administrators can use the Integrations page.
+## Status in the top bar
+
+Once a workspace has a bank, a 🧠 chip appears next to Kandev's CPU indicator.
+
+- **Board and task lists:** the dot turns amber or red when tasks are retrying or
+  failing. The popup shows export counts, the last scan, a **Scan now** button and
+  the tasks that need attention, and refreshes every few seconds while open.
+  Administrators can run **Test connection** there too.
+- **Task view:** the popup shows this task's export state and, when opened,
+  related memories from earlier tasks (one Hindsight recall per opening).
+
+Any workspace member sees the counts. Task titles, errors and memories go through
+the same check as the `recall` tool: the caller needs conversation-read access, and
+each source task is rechecked, so deleted or unreadable tasks only show up as a
+hidden count. Problem lists are kept in memory and refill on the next scan after a
+restart.
 
 ## Banks
 
@@ -137,7 +153,7 @@ make build            # bin/kandev-plugin-hindsight
 
 export KANDEV_TOOLING=/path/to/kandev   # clean checkout at .kandev-tooling-ref
 make package-host     # current platform only
-make package          # Linux amd64 + macOS arm64 → kandev-plugin-hindsight-0.2.0.tar.gz
+make package          # Linux amd64 + macOS arm64 → kandev-plugin-hindsight-0.3.0.tar.gz
 ```
 
 ```text

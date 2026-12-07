@@ -26,7 +26,7 @@ type bankSettings struct {
 	Created     string       `json:"created,omitempty"`
 }
 
-/* HandleAction serves the admin-only Integrations page; Kandev verifies the workspace and administrator role. */
+/* HandleAction serves the settings page (admin actions) and the top-bar popups (member actions); Kandev enforces access per key. */
 func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginActionRequest) (*pluginsdk.PluginActionResponse, error) {
 	if req == nil || req.Context.WorkspaceID == "" {
 		return actionError(http.StatusBadRequest, "workspace is required"), nil
@@ -43,6 +43,24 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 	}
 	workspace := req.Context.WorkspaceID
 	switch req.ActionKey {
+	case "status.workspace":
+		return p.workspaceStatus(ctx, eng, workspace)
+	case "status.scan":
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
+		return jsonAction(map[string]bool{"queued": true}), nil
+	case "status.task":
+		if req.Context.TaskID == "" {
+			return actionError(http.StatusBadRequest, "task is required"), nil
+		}
+		/* The body only chooses whether to run recall; it carries no authority. */
+		var input struct {
+			Related bool `json:"related"`
+		}
+		_ = json.Unmarshal(req.Body, &input)
+		return p.taskStatusAction(ctx, eng, workspace, req.Context.TaskID, input.Related)
 	case "banks.get":
 		return p.bankSettings(ctx, eng, client, workspace, "")
 	case "banks.set":

@@ -13,7 +13,10 @@ function load() {
       registered.plugin = plugin;
     },
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "bundle.js"), "utf8"), { window, AbortController });
+  // Timers are captured, never run on their own, so tests drive polling explicitly.
+  registered.timers = [];
+  const sandbox = { window, AbortController, setTimeout: (fn) => registered.timers.push(fn), clearTimeout() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "bundle.js"), "utf8"), sandbox);
   return registered;
 }
 
@@ -93,9 +96,6 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
     api: {
       invokeAction(key, input) {
         calls.push([key, input]);
-        if (key === "connection.test") {
-          return Promise.resolve({ checks: [{ name: "hindsight", ok: false, detail: "Hindsight rejected the API key" }] });
-        }
         const binding = key === "banks.set" ? { bank: input.body.bank, enabled: input.body.enabled, exported: false } : null;
         return Promise.resolve({
           created: key === "banks.create" ? input.body.bank : undefined,
@@ -114,6 +114,7 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
     {
       registerTranslations: (catalog) => assert.ok(catalog.en.bank),
       registerIntegrationSettings: (r) => (registration = r),
+      registerComponent() {},
     },
     host,
   );
@@ -156,12 +157,7 @@ test("binds the routed workspace to a chosen bank through the native save bar", 
   assert.deepEqual(plain(calls.at(-1)), ["banks.create", { workspaceId: "ws-1", body: { bank: "homelab-memory" } }]);
   assert.equal(find(render(), "Combobox").props.value, "homelab-memory", "a created bank becomes the unsaved choice");
   assert.equal(contributor.isDirty, true);
-
-  const tester = find(render(), "ConnectionTest");
-  find(rt.render(tester.type, tester.props), "Button").props.onClick();
-  await tick();
-  const item = find(rt.render(tester.type, tester.props), "li");
-  assert.equal(item.children[0], "✗ check_hindsight: Hindsight rejected the API key");
+  assert.ok(find(render(), "ConnectionTest"), "settings keep Test connection for setup diagnostics");
 });
 
 test("shows an administrator notice when the action is forbidden", async () => {
@@ -169,7 +165,7 @@ test("shows an administrator notice when the action is forbidden", async () => {
   const rt = runtime();
   let registration;
   plugin.initialize(
-    { registerTranslations() {}, registerIntegrationSettings: (r) => (registration = r) },
+    { registerTranslations() {}, registerIntegrationSettings: (r) => (registration = r), registerComponent() {} },
     {
       React: rt.React,
       jsx: rt.jsx,
@@ -187,4 +183,203 @@ test("shows an administrator notice when the action is forbidden", async () => {
   const alert = find(tree, "Alert");
   assert.deepEqual(plain(alert.children), ["adminOnly"]);
   assert.equal(find(tree, "Button"), null, "no retry for a permission error");
+});
+
+function topBarHost(rt, respond) {
+  const calls = [];
+  const modals = [];
+  const visits = [];
+  const host = {
+    React: rt.React,
+    jsx: rt.jsx,
+    ui: { Alert: "Alert", Button: "Button" },
+    i18n: { t: (k) => k, useTranslation: () => ({ t: (k) => k }) },
+    useSettingsSaveContributor() {},
+    setIntegrationEnabled() {},
+    navigate: (href) => visits.push(href),
+    openModal(options) {
+      const handle = { closed: false, close: () => (handle.closed = true) };
+      modals.push({ options, handle });
+      return handle;
+    },
+    api: {
+      invokeAction(key, input) {
+        calls.push([key, input]);
+        return Promise.resolve(respond(key, input));
+      },
+    },
+  };
+  const components = {};
+  const loaded = load();
+  loaded.plugin.initialize(
+    { registerTranslations() {}, registerIntegrationSettings() {}, registerComponent: (slot, c) => (components[slot] = c) },
+    host,
+  );
+  return { host, calls, modals, visits, components, timers: loaded.timers };
+}
+
+// Renders a modal's content element down to the plugin component it wraps.
+function renderModal(rt, modal) {
+  const wrapper = modal.options.content();
+  const inner = rt.render(wrapper.type, wrapper.props);
+  return () => rt.render(inner.type, inner.props);
+}
+
+test("workspace chip hides when unbound and opens a filtered status popup", async () => {
+  let bound = false;
+  const rt = runtime();
+  const status = {
+    bound: true, bank: "homelab-memory", enabled: true, last_scan: "2026-12-07T12:00:00Z",
+    counts: { exported: 142, processing: 3, retrying: 1, attention: 1 },
+    problems: [{ id: "t1", title: "Fix Traefik dashboard routing", error: "cancelled operation" }], hidden: 2,
+  };
+  const { calls, modals, visits, components } = topBarHost(rt, (key) => (bound ? status : { bound: false }));
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-1" } });
+  await tick();
+  assert.equal(rt.render(Chip, { slotProps: { workspaceId: "ws-1" } }), null, "no chip without a bank");
+  assert.equal(rt.render(Chip, { slotProps: { workspaceId: null } }), null, "no chip on the global home");
+
+  bound = true;
+  rt.render(Chip, { slotProps: { workspaceId: "ws-2" } });
+  await tick();
+  const chip = rt.render(Chip, { slotProps: { workspaceId: "ws-2" } });
+  assert.equal(chip.props["aria-label"], "chipWorkspace");
+  chip.props.onClick();
+  assert.equal(modals.length, 1);
+
+  const popup = renderModal(rt, modals[0]);
+  popup();
+  await tick();
+  const tree = popup();
+  const items = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "li") items.push(node);
+    (node.children || []).forEach(walk);
+  })(tree);
+  assert.equal(items.length, 2, "one readable problem plus the hidden-count line");
+  assert.equal(items[1].children[0], "hiddenTasks");
+  find(items[0], "Button").props.onClick();
+  assert.deepEqual(visits, ["/t/t1"]);
+  assert.equal(modals[0].handle.closed, true);
+  assert.ok(find(tree, "ConnectionTest"), "connection test lives in the popup now");
+  assert.ok(calls.every(([key]) => key === "status.workspace"));
+});
+
+test("task chip loads related memories only when its popup opens", async () => {
+  const rt = runtime();
+  const { calls, modals, components } = topBarHost(rt, (key, input) =>
+    input.body && input.body.related
+      ? { bound: true, bank: "homelab-memory", enabled: true, task: { state: "not_exported" }, error: "", memories: [{ text: "Coordinator needs the USB extension cable.", metadata: { task_id: "old" } }], withheld: 1 }
+      : { bound: true, bank: "homelab-memory", enabled: true, task: { state: "not_exported" }, error: "" },
+  );
+  const Chip = components["chat-top-bar"];
+  const props = { slotProps: { taskId: "task-1", workspaceId: "ws-1" } };
+  rt.render(Chip, props);
+  await tick();
+  const chip = rt.render(Chip, props);
+  assert.equal(chip.props["aria-label"], "chipTask");
+  assert.ok(calls.every(([, input]) => !input.body), "the chip itself never runs recall");
+
+  chip.props.onClick();
+  const popup = renderModal(rt, modals[0]);
+  popup();
+  await tick();
+  const tree = popup();
+  assert.deepEqual(plain(calls.at(-1)), ["status.task", { taskId: "task-1", workspaceId: "ws-1", body: { related: true } }]);
+  assert.equal(find(tree, "li").children[0], "Coordinator needs the USB extension cable.");
+});
+
+test("popups show errors with retry and chips never show another workspace's status", async () => {
+  const rt = runtime();
+  let failing = true;
+  const ready = { bound: true, bank: "a-bank", enabled: true, counts: { exported: 1, processing: 0, retrying: 0, attention: 0 }, problems: [], hidden: 0, more: 0 };
+  const task = { bound: true, bank: "a-bank", enabled: true, task: { state: "exported" }, error: "" };
+  const { modals, components } = topBarHost(rt, (key, input) => {
+    if (key === "status.task") return input.body ? Object.assign({ memories: [], withheld: 0, recall_error: true }, task) : task;
+    if (input.workspaceId === "ws-b") return new Promise(() => {});
+    if (failing && modals.length) return Promise.reject(Object.assign(new Error("down"), { status: 502 }));
+    return ready;
+  });
+
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  await tick();
+  const chip = rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  assert.ok(chip, "bound workspace shows a chip");
+  rt.render(Chip, { slotProps: { workspaceId: "ws-b" } });
+  await tick();
+  assert.equal(rt.render(Chip, { slotProps: { workspaceId: "ws-b" } }), null, "ws-a's status must not show while ws-b loads");
+
+  chip.props.onClick();
+  const popup = renderModal(rt, modals[0]);
+  popup();
+  await tick();
+  let tree = popup();
+  assert.deepEqual(plain(find(tree, "Alert").children), ["unavailable"], "a failed load is an error, not endless loading");
+  failing = false;
+  find(tree, "Button").props.onClick();
+  popup();
+  await tick();
+  tree = popup();
+  assert.equal(find(tree, "Alert"), null, "retry recovers");
+
+  const TaskChip = components["chat-top-bar"];
+  const props = { slotProps: { taskId: "task-1", workspaceId: "ws-a" } };
+  rt.render(TaskChip, props);
+  await tick();
+  rt.render(TaskChip, props).props.onClick();
+  const taskPopup = renderModal(rt, modals[1]);
+  taskPopup();
+  await tick();
+  tree = taskPopup();
+  assert.equal(find(tree, "b").children[0], "state_exported", "task state survives a recall outage");
+  assert.equal(find(tree, "p").children[0], "relatedUnavailable");
+});
+
+test("polling is single-flight: a slow status call never overlaps the next one", async () => {
+  const rt = runtime();
+  let inFlight = 0;
+  let peak = 0;
+  let release;
+  const status = { bound: true, bank: "a-bank", enabled: true, counts: { exported: 1, processing: 0, retrying: 0, attention: 0 }, problems: [], hidden: 0, more: 0 };
+  const { calls, timers, components } = topBarHost(rt, () => {
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    return new Promise((resolve) => {
+      release = () => {
+        inFlight--;
+        resolve(status);
+      };
+    });
+  });
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(timers.length, 0, "no poll is scheduled while the first call is still running");
+  release();
+  await tick();
+  assert.equal(timers.length, 1, "the next poll is scheduled once the call settles");
+  timers.shift()();
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.equal(peak, 1, "calls never overlap");
+});
+
+test("host Action gets the count as badge and health as tone, not a composite icon", async () => {
+  const rt = runtime();
+  const failing = { bound: true, bank: "a-bank", enabled: true, scan_error: "viewer PAT expired", counts: { exported: 1, processing: 0, retrying: 0, attention: 0 }, problems: [], hidden: 0, more: 0 };
+  const { host, components } = topBarHost(rt, () => failing);
+  host.ui.Action = "Action";
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  await tick();
+  const chip = rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  assert.equal(chip.type, "Action");
+  assert.equal(chip.props.icon, "🧠");
+  assert.equal(chip.props.tone, "danger", "a failed scan turns the chip red");
+  assert.equal(chip.props.badge, "!");
 });

@@ -1,6 +1,6 @@
 id: kandev-plugin-hindsight
 api_version: 2
-version: 0.2.0
+version: 0.3.0
 display_name: Hindsight Task Memory
 description: Evidence-linked archive ingestion and scoped task recall.
 author: UnchartedBull
@@ -41,6 +41,19 @@ actions:
   - key: connection.test
     scope: workspace
     access: admin
+    max_body_bytes: 256
+  # Member-visible popups; the plugin rechecks task and conversation access for anything task-specific.
+  - key: status.workspace
+    scope: workspace
+    access: authenticated
+    max_body_bytes: 256
+  - key: status.scan
+    scope: workspace
+    access: authenticated
+    max_body_bytes: 256
+  - key: status.task
+    scope: task
+    access: authenticated
     max_body_bytes: 256
 
 ui:
