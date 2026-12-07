@@ -73,14 +73,14 @@ func (p *hindsightPlugin) SetHost(host pluginsdk.Host) {
 	if previous != nil {
 		previous.close()
 	}
-	go p.run(runCtx, cfg, eng.bindings, time.Duration(cfg.IntervalSeconds)*time.Second)
+	go p.run(runCtx, cfg, eng, time.Duration(cfg.IntervalSeconds)*time.Second)
 }
 
-func (p *hindsightPlugin) run(ctx context.Context, cfg config, bindings *bindingStore, interval time.Duration) {
+func (p *hindsightPlugin) run(ctx context.Context, cfg config, eng *engine, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := scheduleReconciliation(ctx, cfg, bindings.enabledWorkspaces()); err != nil && ctx.Err() == nil {
+		if err := scheduleReconciliation(ctx, cfg, eng.bindings.enabledWorkspaces(), eng.noteScan); err != nil && ctx.Err() == nil {
 			log.Print("Hindsight reconciliation incomplete; check viewer PAT, workspace grants, export limits, and ingestion operations")
 		}
 		select {

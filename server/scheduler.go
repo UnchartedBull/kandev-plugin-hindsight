@@ -23,7 +23,11 @@ type reconcileReply struct {
 	Retry bool `json:"retry"`
 }
 
-func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string) error {
+/*
+scheduleReconciliation drives each workspace through the authenticated webhook. Failures Kandev returns before the
+plugin's handler runs (expired PAT, wrong URL) are reported through noteScan, since the handler never sees them.
+*/
+func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string, noteScan func(string, error)) error {
 	endpoint, err := url.JoinPath(cfg.KandevURL, "api", "plugins", pluginID, "webhooks", "reconcile")
 	if err != nil {
 		return errors.New("invalid Kandev reconciliation URL")
@@ -43,12 +47,16 @@ func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string
 			}
 			response, err := client.Do(req)
 			if err != nil {
-				failures = append(failures, errors.New("authenticated Kandev reconciliation request failed"))
+				err = errors.New("Kandev is unreachable at the configured URL")
+				noteScan(workspace, err)
+				failures = append(failures, err)
 				break
 			}
 			if response.StatusCode != http.StatusOK {
 				response.Body.Close()
-				failures = append(failures, errors.New("Kandev reconciliation denied or unavailable"))
+				err = webhookStatusError(response.StatusCode)
+				noteScan(workspace, err)
+				failures = append(failures, err)
 				break
 			}
 			decoder := json.NewDecoder(io.LimitReader(response.Body, 4097))
@@ -63,7 +71,9 @@ func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string
 			}
 			response.Body.Close()
 			if err != nil || reply.More == nil || reply.Retry == nil {
-				failures = append(failures, errors.New("invalid Kandev reconciliation response"))
+				err = errors.New("invalid Kandev reconciliation response")
+				noteScan(workspace, err)
+				failures = append(failures, err)
 				break
 			}
 			if *reply.Retry {
@@ -75,6 +85,16 @@ func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func webhookStatusError(status int) error {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("Kandev rejected the viewer PAT (HTTP %d)", status)
+	case http.StatusNotFound:
+		return errors.New("the plugin webhook was not found; check the Kandev URL and proxy prefix")
+	}
+	return fmt.Errorf("Kandev reconciliation answered HTTP %d", status)
 }
 
 func newReconcileRequest(ctx context.Context, endpoint, pat string, body []byte) (*http.Request, error) {

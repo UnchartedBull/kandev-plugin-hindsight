@@ -148,15 +148,34 @@ func TestRelatedMemoryQueryIsRedactedBeforeLeavingKandev(t *testing.T) {
 	}
 }
 
-func TestProblemListBudgetIsNotReportedAsHidden(t *testing.T) {
+func TestProblemListPagesPastTheCheckBudget(t *testing.T) {
 	p, eng, _ := statusPlugin(t)
 	for i := range 60 {
 		eng.note("workspace", fmt.Sprintf("a%02d", i), errors.New("unreadable failure"))
 	}
 	eng.note("workspace", "task", errors.New("readable failure"))
 	_, out := act(t, p, "status.workspace", "", "")
-	if out["hidden"] != 50.0 || out["more"] != 11.0 || len(out["problems"].([]any)) != 0 {
-		t.Fatalf("check budget mislabelled as access denial: hidden=%v more=%v problems=%v", out["hidden"], out["more"], out["problems"])
+	if out["hidden"] != 50.0 || out["more"] != 11.0 || len(out["problems"].([]any)) != 0 || out["next"] != "a49" {
+		t.Fatalf("first page: hidden=%v more=%v next=%v", out["hidden"], out["more"], out["next"])
+	}
+	_, out = act(t, p, "status.workspace", "", `{"after":"a49"}`)
+	problems := out["problems"].([]any)
+	if len(problems) != 1 || problems[0].(map[string]any)["title"] != "Original" || out["hidden"] != 10.0 || out["more"] != 0.0 || out["next"] != "" {
+		t.Fatalf("readable failure past the budget unreachable: %v", out)
+	}
+}
+
+func TestRejectedViewerPATShowsAsScanError(t *testing.T) {
+	p, eng, _ := statusPlugin(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer server.Close()
+	cfg := eng.cfg
+	cfg.KandevURL, cfg.KandevPAT = server.URL, "expired-pat"
+	if err := scheduleReconciliation(context.Background(), cfg, []string{"workspace"}, eng.noteScan); err == nil {
+		t.Fatal("rejected PAT reported success")
+	}
+	if _, out := act(t, p, "status.workspace", "", ""); !strings.Contains(fmt.Sprint(out["scan_error"]), "rejected the viewer PAT") {
+		t.Fatalf("expired PAT never reached the status popup: %v", out)
 	}
 }
 

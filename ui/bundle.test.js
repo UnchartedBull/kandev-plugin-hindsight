@@ -383,3 +383,32 @@ test("host Action gets the count as badge and health as tone, not a composite ic
   assert.equal(chip.props.tone, "danger", "a failed scan turns the chip red");
   assert.equal(chip.props.badge, "!");
 });
+
+test("workspace popup pages to problems past the first budget", async () => {
+  const rt = runtime();
+  const page = (after) => ({
+    bound: true, bank: "a-bank", enabled: true, counts: { exported: 0, processing: 0, retrying: 0, attention: 61 },
+    problems: after ? [{ id: "task", title: "Readable later", error: "boom" }] : [], hidden: after ? 10 : 50, more: after ? 0 : 11, next: after ? "" : "a49",
+  });
+  const { calls, modals, components } = topBarHost(rt, (key, input) => page(input.body && input.body.after));
+  const Chip = components["main-top-bar"];
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
+  await tick();
+  rt.render(Chip, { slotProps: { workspaceId: "ws-a" } }).props.onClick();
+  const popup = renderModal(rt, modals[0]);
+  popup();
+  await tick();
+  const buttons = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Button") buttons.push(node);
+    (node.children || []).forEach(walk);
+  })(popup());
+  buttons.find((b) => b.children[0] === "nextPage").props.onClick();
+  popup();
+  await tick();
+  assert.deepEqual(plain(calls.at(-1)), ["status.workspace", { workspaceId: "ws-a", body: { after: "a49" } }]);
+  const tree = popup();
+  assert.equal(find(tree, "span").children[0], "Readable later");
+});
