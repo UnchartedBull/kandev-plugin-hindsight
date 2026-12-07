@@ -60,6 +60,7 @@ func (p *hindsightPlugin) SetHost(host pluginsdk.Host) {
 		log.Print(err)
 		return
 	}
+	src.bindings = eng.bindings
 	/* A repeated SetHost (e.g. broker reconnect) replaces the previous loop and engine instead of adding a second. */
 	runCtx, stop := context.WithCancel(p.ctx)
 	p.mu.Lock()
@@ -72,14 +73,14 @@ func (p *hindsightPlugin) SetHost(host pluginsdk.Host) {
 	if previous != nil {
 		previous.close()
 	}
-	go p.run(runCtx, cfg, time.Duration(cfg.IntervalSeconds)*time.Second)
+	go p.run(runCtx, cfg, eng.bindings, time.Duration(cfg.IntervalSeconds)*time.Second)
 }
 
-func (p *hindsightPlugin) run(ctx context.Context, cfg config, interval time.Duration) {
+func (p *hindsightPlugin) run(ctx context.Context, cfg config, bindings *bindingStore, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := scheduleReconciliation(ctx, cfg); err != nil && ctx.Err() == nil {
+		if err := scheduleReconciliation(ctx, cfg, bindings.enabledWorkspaces()); err != nil && ctx.Err() == nil {
 			log.Print("Hindsight reconciliation incomplete; check viewer PAT, workspace grants, export limits, and ingestion operations")
 		}
 		select {
@@ -96,9 +97,9 @@ func (p *hindsightPlugin) OnEvent(_ context.Context, event *pluginsdk.Event) err
 		return errors.New("missing task event")
 	}
 	p.mu.RLock()
-	_, allowed := p.cfg.Banks[event.WorkspaceID]
+	eng := p.engine
 	p.mu.RUnlock()
-	if allowed {
+	if eng != nil && eng.bindings.enabledBank(event.WorkspaceID) != "" {
 		select {
 		case p.wake <- struct{}{}:
 		default:
@@ -117,11 +118,15 @@ func (p *hindsightPlugin) InvokeAgentTool(ctx context.Context, req *pluginsdk.Ag
 		return nil, errors.New("memory recall is unavailable on this surface")
 	}
 	p.mu.RLock()
-	bank := p.cfg.Banks[req.Context.WorkspaceID]
+	eng := p.engine
 	client := p.client
 	src := p.source
 	p.mu.RUnlock()
-	if req.Context.WorkspaceID == "" || bank == "" || client == nil || src == nil {
+	if req.Context.WorkspaceID == "" || eng == nil || client == nil || src == nil {
+		return nil, errors.New("memory recall is not configured for this workspace")
+	}
+	bank := eng.bindings.enabledBank(req.Context.WorkspaceID)
+	if bank == "" {
 		return nil, errors.New("memory recall is not configured for this workspace")
 	}
 	if len(req.Arguments) != 1 {

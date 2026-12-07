@@ -39,7 +39,7 @@ func TestSchedulerUsesViewerPATAndScopedBatches(t *testing.T) {
 	defer server.Close()
 	cfg := eng.cfg
 	cfg.KandevURL, cfg.KandevPAT = server.URL, "viewer-pat"
-	if err := scheduleReconciliation(context.Background(), cfg); err != nil {
+	if err := scheduleReconciliation(context.Background(), cfg, eng.bindings.enabledWorkspaces()); err != nil {
 		t.Fatal(err)
 	}
 	if len(mem.calls) != 1 || calls != 1 {
@@ -98,8 +98,8 @@ func TestSchedulerDoesNotFollowCredentialRedirects(t *testing.T) {
 	defer target.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
 	defer server.Close()
-	cfg := config{KandevURL: server.URL, KandevPAT: "viewer-pat", Banks: map[string]string{"workspace": "bank"}}
-	if err := scheduleReconciliation(context.Background(), cfg); err == nil || leaked {
+	cfg := config{KandevURL: server.URL, KandevPAT: "viewer-pat", LegacyBanks: map[string]string{"workspace": "bank"}}
+	if err := scheduleReconciliation(context.Background(), cfg, []string{"workspace"}); err == nil || leaked {
 		t.Fatal("scheduler followed a credential-bearing redirect")
 	}
 }

@@ -11,8 +11,8 @@ import (
 	"github.com/kdlbs/kandev/pluginsdk"
 )
 
-func TestConfigRequiresExplicitSecureWorkspaceMapping(t *testing.T) {
-	base := map[string]any{"instance_id": "home", "kandev_url": "https://kandev.example", "hindsight_url": "https://memory.example", "api_key": "test-key", "kandev_pat": "viewer-pat", "banks": map[string]string{"workspace": "bank"}}
+func TestConfigRequiresSecureSettings(t *testing.T) {
+	base := map[string]any{"instance_id": "home", "kandev_url": "https://kandev.example", "hindsight_url": "https://memory.example", "api_key": "test-key", "kandev_pat": "viewer-pat"}
 	if _, err := parseConfig(base); err != nil {
 		t.Fatal(err)
 	}
@@ -20,9 +20,6 @@ func TestConfigRequiresExplicitSecureWorkspaceMapping(t *testing.T) {
 		{"instance_id": ""},
 		{"kandev_pat": "line\nbreak"},
 		{"kandev_url": "https://kandev.example?"},
-		{"banks": map[string]string{}},
-		{"banks": map[string]string{"one": "shared", "two": "shared"}},
-		{"banks": map[string]string{"workspace": "../other"}},
 		{"hindsight_url": "http://memory.example"},
 		{"hindsight_url": "https://user:password@memory.example"},
 		{"kandev_url": "https://kandev.example?token=secret"},
@@ -61,13 +58,13 @@ func TestRecallUsesHostWorkspaceAndWorksWithoutLLM(t *testing.T) {
 		w.Write([]byte(`{"results":[{"text":"Authentication remained enabled because disabling it did not fix routing.","document_id":"task-doc","metadata":{"instance_id":"instance","workspace_id":"workspace","task_id":"task","source_url":"https://kandev.example"}}]}`))
 	}))
 	defer server.Close()
-	cfg := config{HindsightURL: server.URL, APIKey: "test-key", AllowInsecureHTTP: true, Banks: map[string]string{"workspace": "bank"}}
+	cfg := config{HindsightURL: server.URL, APIKey: "test-key", AllowInsecureHTTP: true, LegacyBanks: map[string]string{"workspace": "bank"}}
 	client, err := newHindsightClient(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	src, queries, _ := sourceFixture(t)
-	p := &hindsightPlugin{cfg: cfg, client: client, source: src}
+	p := &hindsightPlugin{cfg: cfg, client: client, source: src, engine: &engine{bindings: src.bindings}}
 	req := &pluginsdk.AgentToolRequest{Name: "recall", Context: pluginsdk.AgentToolContext{WorkspaceID: "workspace", Surface: "kanban-task"}, Arguments: map[string]any{"query": "Why was authentication kept?"}}
 	result, err := p.InvokeAgentTool(context.Background(), req)
 	if err != nil {
@@ -110,7 +107,7 @@ func TestRecallUsesHostWorkspaceAndWorksWithoutLLM(t *testing.T) {
 }
 
 func TestOnlyScopedEventsWakeReconciliation(t *testing.T) {
-	p := &hindsightPlugin{cfg: config{Banks: map[string]string{"workspace": "bank"}}, wake: make(chan struct{}, 1)}
+	p := &hindsightPlugin{engine: &engine{bindings: testBindings(t, map[string]string{"workspace": "bank"})}, wake: make(chan struct{}, 1)}
 	if err := p.OnEvent(context.Background(), &pluginsdk.Event{WorkspaceID: "other"}); err != nil {
 		t.Fatal(err)
 	}

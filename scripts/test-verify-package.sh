@@ -10,7 +10,7 @@ write_checksums() {
 	(
 		cd "$1"
 		: > checksums.txt
-		for path in README.md manifest.yaml server/*; do
+		for path in README.md manifest.yaml ui/bundle.js server/*; do
 			if command -v sha256sum >/dev/null 2>&1; then
 				sha256sum "$path"
 			else
@@ -34,7 +34,7 @@ expect_failure() {
 	grep -F "$expected_error" "$test_dir/output" >/dev/null || { cat "$test_dir/output" >&2; exit 1; }
 }
 
-mkdir -p "$test_dir/valid/server"
+mkdir -p "$test_dir/valid/server" "$test_dir/valid/ui"
 cat > "$test_dir/valid/manifest.yaml" <<EOF
 id: kandev-plugin-hindsight
 version: $version
@@ -45,6 +45,7 @@ runtime:
     darwin-arm64: server/plugin-darwin-arm64
 EOF
 printf '# Hindsight fixture\n' > "$test_dir/valid/README.md"
+printf 'window.fixture = 1;\n' > "$test_dir/valid/ui/bundle.js"
 for platform in linux-amd64 darwin-arm64; do
 	printf 'fixture binary: %s\n' "$platform" > "$test_dir/valid/server/plugin-$platform"
 done
@@ -85,6 +86,9 @@ for platform in linux-amd64 darwin-arm64; do
 	sh "$verify_script" "$host_archive" host "$platform" >/dev/null
 done
 
+copy_fixture missing-bundle
+rm "$test_dir/missing-bundle/ui/bundle.js"
+expect_failure 'missing UI bundle' 'missing required file: ui/bundle.js' "$test_dir/missing-bundle" full
 copy_fixture missing
 rm "$test_dir/missing/server/plugin-linux-amd64"
 expect_failure 'missing binary' 'missing declared executable' "$test_dir/missing" full

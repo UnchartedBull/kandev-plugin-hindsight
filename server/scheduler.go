@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -23,18 +23,13 @@ type reconcileReply struct {
 	Retry bool `json:"retry"`
 }
 
-func scheduleReconciliation(ctx context.Context, cfg config) error {
+func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string) error {
 	endpoint, err := url.JoinPath(cfg.KandevURL, "api", "plugins", pluginID, "webhooks", "reconcile")
 	if err != nil {
 		return errors.New("invalid Kandev reconciliation URL")
 	}
 	/* Outlives the handler's own deadline so a slow batch reports its result instead of a client timeout. */
 	client := &http.Client{Timeout: requestTimeout + 10*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	workspaces := make([]string, 0, len(cfg.Banks))
-	for workspace := range cfg.Banks {
-		workspaces = append(workspaces, workspace)
-	}
-	sort.Strings(workspaces)
 	var failures []error
 	for _, workspace := range workspaces {
 		for {
@@ -42,14 +37,10 @@ func scheduleReconciliation(ctx context.Context, cfg config) error {
 				return err
 			}
 			body, _ := json.Marshal(map[string]string{"workspace_id": workspace})
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			req, err := newReconcileRequest(ctx, endpoint, cfg.KandevPAT, body)
 			if err != nil {
-				return errors.New("cannot create authenticated reconciliation request")
+				return err
 			}
-			if cfg.KandevPAT != "" {
-				req.Header.Set("Authorization", "Bearer "+cfg.KandevPAT)
-			}
-			req.Header.Set("Content-Type", "application/json")
 			response, err := client.Do(req)
 			if err != nil {
 				failures = append(failures, errors.New("authenticated Kandev reconciliation request failed"))
@@ -86,6 +77,46 @@ func scheduleReconciliation(ctx context.Context, cfg config) error {
 	return errors.Join(failures...)
 }
 
+func newReconcileRequest(ctx context.Context, endpoint, pat string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("cannot create authenticated reconciliation request")
+	}
+	if pat != "" {
+		req.Header.Set("Authorization", "Bearer "+pat)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return req, nil
+}
+
+/* probeKandev proves the plugin can reach its own authenticated webhook with the configured PAT, without doing work. */
+func probeKandev(ctx context.Context, cfg config) error {
+	endpoint, err := url.JoinPath(cfg.KandevURL, "api", "plugins", pluginID, "webhooks", "reconcile")
+	if err != nil {
+		return errors.New("invalid Kandev URL")
+	}
+	req, err := newReconcileRequest(ctx, endpoint, cfg.KandevPAT, []byte(`{"probe":true}`))
+	if err != nil {
+		return err
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(req)
+	if err != nil {
+		return errors.New("Kandev is unreachable at the configured URL")
+	}
+	response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return errors.New("Kandev rejected the viewer PAT (or authentication needs one)")
+	case http.StatusNotFound:
+		return errors.New("the plugin webhook was not found; check the Kandev URL and proxy prefix")
+	default:
+		return fmt.Errorf("Kandev answered HTTP %d", response.StatusCode)
+	}
+}
+
 func (p *hindsightPlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookRequest) (*pluginsdk.WebhookResponse, error) {
 	if req == nil || req.WebhookKey != "reconcile" {
 		return &pluginsdk.WebhookResponse{Status: 404}, nil
@@ -98,23 +129,29 @@ func (p *hindsightPlugin) HandleWebhook(ctx context.Context, req *pluginsdk.Webh
 	}
 	var input struct {
 		Workspace string `json:"workspace_id"`
+		Probe     bool   `json:"probe"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(req.Body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
 		return &pluginsdk.WebhookResponse{Status: 400}, nil
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF || strings.TrimSpace(input.Workspace) == "" {
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return &pluginsdk.WebhookResponse{Status: 400}, nil
+	}
+	if input.Probe {
+		return &pluginsdk.WebhookResponse{Status: http.StatusNoContent}, nil
+	}
+	if strings.TrimSpace(input.Workspace) == "" {
 		return &pluginsdk.WebhookResponse{Status: 400}, nil
 	}
 	p.mu.RLock()
 	eng := p.engine
-	bank := p.cfg.Banks[input.Workspace]
 	p.mu.RUnlock()
 	if eng == nil {
 		return &pluginsdk.WebhookResponse{Status: 503}, nil
 	}
-	if bank == "" {
+	if eng.bindings.enabledBank(input.Workspace) == "" {
 		return &pluginsdk.WebhookResponse{Status: 403}, nil
 	}
 	/* This live, authenticated invocation is the authority for all Host reads; never detach its context. */

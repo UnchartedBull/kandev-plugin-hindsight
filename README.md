@@ -1,13 +1,15 @@
 # kandev-plugin-hindsight
 
-A backend plugin that imports archived Kandev task evidence into Hindsight and
-provides workspace-scoped, read-only recall to task agents. No custom UI or LLM
-wrapper; Hindsight owns extraction, consolidation, embeddings and reranking.
+A Kandev plugin that imports archived Kandev task evidence into Hindsight and
+provides workspace-scoped, read-only recall to task agents. Hindsight owns
+extraction, consolidation, embeddings and reranking; the only UI is the
+per-workspace bank picker in Settings → Integrations.
 
 ## Repository layout
 
 ```text
 server/             Go entrypoint, plugin implementation and backend tests
+ui/                 Native settings bundle (plain ES5, host React) and its Node test
 scripts/            Package, tooling and release validation
 .github/workflows/  Separate CI, package-build and draft-release workflows
 manifest.yaml       Plugin identity, capabilities and configuration schema
@@ -15,8 +17,8 @@ go.mod / go.sum     Pinned public SDK dependency
 .kandev-tooling-ref  Pinned official packaging-tool revision
 ```
 
-The layout follows [Kandy](https://github.com/kdlbs/kandev-plugin-kandy), without
-its UI or creature-specific code: this plugin is backend-only.
+The layout follows [Kandy](https://github.com/kdlbs/kandev-plugin-kandy), including
+its hand-written `ui/bundle.js` without a build step.
 
 ## Integration
 
@@ -83,16 +85,33 @@ In **Settings → Plugins → Hindsight Task Memory**, configure:
 
 | Field | Meaning |
 | --- | --- |
-| `instance_id` | Stable, non-secret identity for this Kandev installation. |
+| `instance_id` | Non-secret identity, unique per Kandev installation and never changed: it is part of every Hindsight document ID. A restored copy sharing the same banks needs a different ID. There is deliberately no default. |
 | `kandev_url` | Kandev base URL reachable from the plugin, including a proxy prefix if needed. |
 | `kandev_pat` | Dedicated viewer account PAT; required only when Kandev authentication is enabled. Stored as secret configuration. |
 | `hindsight_url` | Private Hindsight API base URL. |
 | `api_key` | Hindsight writer key; stored as secret configuration. |
-| `banks` | Explicit mapping such as `{"workspace-uuid":"homelab-memory"}`; one bank per workspace. |
 | `interval_seconds` | Scan interval, default 300; task events wake scans sooner. |
-| `allow_insecure_http` | Default false. Enable only for an explicitly trusted private HTTP connection. |
+| `allow_insecure_http` | Advanced, default false. Plain HTTP to `localhost`/loopback is always allowed; enable this only for a trusted private network host. |
 
-Create/configure the memory banks for the intended shared audience. Keep this bank
+Then bind workspaces in **Settings → Integrations → Hindsight**. Kandev's workspace
+selector picks the workspace; the page lists the banks visible to the writer key
+and saves through the native Save bar. **Create bank** creates a bank under the
+ID you type, with Hindsight's default settings, and refuses an ID that already
+exists. Hindsight has no create-only call, so a bank created elsewhere in the
+moment between that check and the write would be reset to defaults; with a
+single admin this is theoretical. **Test connection** checks the stored settings, the Hindsight URL and
+API key (including retain-replay support) and that the plugin reaches its own
+Kandev webhook with the viewer PAT. Only Kandev administrators can use the page.
+Each workspace needs its own bank, and unbound or disabled workspaces are neither
+exported nor recalled. A binding can be changed until the workspace's first
+export; after that its bank is fixed because synchronization records are bound to
+it, and only the enable switch stays editable.
+
+Upgrading from 0.1.0 imports the old `banks` configuration once, as already
+exported bindings; the old field is ignored afterwards. The upgrade adds admin
+actions and a UI bundle, so review the plugin's capability approval again.
+
+Configure banks for the intended shared audience (mission, dispositions) in Hindsight. Keep this bank
 separate from unrelated personal/OMP memories. Hindsight/PostgreSQL and small local
 retrieval models belong on the agent box; its memory LLM can use the NAS Qwen
 endpoint. Gemma is not required. This repository does not deploy those services.
@@ -120,7 +139,7 @@ make package
 
 `make package-host` builds only the current supported platform; `make package`
 builds Linux amd64 and macOS arm64. Both use the official packager and validate
-the resulting `kandev-plugin-hindsight-0.1.0.tar.gz` in the repository root.
+the resulting `kandev-plugin-hindsight-0.2.0.tar.gz` in the repository root.
 `make package-file` prints the archive filename.
 
 CI and package builds run separately. The Build workflow uploads the full
@@ -133,14 +152,14 @@ install the plugin or change running tasks/services.
 
 ## Recovery and limits
 
-Synchronization records live under `KANDEV_PLUGIN_DATA_DIR/sync`, with directory
-mode 0700 and file mode 0600. Pending records hold the sanitized export until
-Hindsight completes it. Back up this directory together with PostgreSQL and
-original Kandev records. A lock file serialises the overlapping processes of an
-upgrade.
+Synchronization records and workspace bank bindings (`bindings.json`) live under
+`KANDEV_PLUGIN_DATA_DIR/sync`, with directory mode 0700 and file mode 0600.
+Pending records hold the sanitized export until Hindsight completes it. Back up
+this directory together with PostgreSQL and original Kandev records. Lock files
+serialise the overlapping processes of an upgrade.
 Kandev removes plugin data on uninstall: preserve it before removal. Do not change
-the instance identity or remap an existing workspace bank without a deliberate
-migration; incompatible records fail closed.
+the instance identity or hand-edit an exported workspace's bank without a
+deliberate migration; incompatible records fail closed.
 
 On API or authorization failures, scans report incomplete ingestion and retry.
 Pending operations survive process restart. For a cancelled operation, confirm

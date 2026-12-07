@@ -17,6 +17,8 @@ type testSource struct {
 	err           error
 	documentErr   error
 	requireCaller bool
+	/* onDocument runs while the document is "being fetched", to simulate concurrent admin changes. */
+	onDocument func()
 }
 
 type testCallerKey struct{}
@@ -28,6 +30,9 @@ func (s *testSource) Tasks(ctx context.Context, _ string) ([]taskRef, error) {
 	return s.refs, s.err
 }
 func (s *testSource) Document(_ context.Context, _, task string) (document, error) {
+	if s.onDocument != nil {
+		s.onDocument()
+	}
 	d := s.doc
 	if selected, ok := s.documents[task]; ok {
 		d = selected
@@ -71,7 +76,7 @@ func (m *testMemory) Operation(_ context.Context, _, id string) (operation, erro
 
 func engineFixture(t *testing.T) (*engine, *testSource, *testMemory) {
 	t.Helper()
-	cfg := config{InstanceID: "instance", Banks: map[string]string{"workspace": "bank"}}
+	cfg := config{InstanceID: "instance", LegacyBanks: map[string]string{"workspace": "bank"}}
 	src := &testSource{refs: []taskRef{{ID: "task", Archived: true}}, doc: document{
 		ID: "instance/workspace/task", Content: "The first approach failed; no deployment was performed.",
 		Metadata: map[string]string{"workspace_id": "workspace", "task_id": "task"},

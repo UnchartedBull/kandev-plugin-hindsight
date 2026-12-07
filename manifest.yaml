@@ -1,6 +1,6 @@
 id: kandev-plugin-hindsight
 api_version: 2
-version: 0.1.0
+version: 0.2.0
 display_name: Hindsight Task Memory
 description: Evidence-linked archive ingestion and scoped task recall.
 author: UnchartedBull
@@ -24,6 +24,28 @@ webhooks:
     access: authenticated
     max_body_bytes: 1024
 
+# Admin-only: binding a workspace sends its archive to a bank with the instance-wide writer key.
+actions:
+  - key: banks.get
+    scope: workspace
+    access: admin
+    max_body_bytes: 256
+  - key: banks.set
+    scope: workspace
+    access: admin
+    max_body_bytes: 1024
+  - key: banks.create
+    scope: workspace
+    access: admin
+    max_body_bytes: 1024
+  - key: connection.test
+    scope: workspace
+    access: admin
+    max_body_bytes: 256
+
+ui:
+  bundle: /ui/bundle.js
+
 agent_tools:
   - name: recall
     description: Recall historical task decisions and failures. Verify current source state before acting.
@@ -45,38 +67,43 @@ agent_tools:
 config_schema:
   type: object
   additionalProperties: false
+  x-kandev-settings:
+    order: [hindsight_url, api_key, kandev_url, kandev_pat, instance_id]
+    advanced: [interval_seconds, allow_insecure_http]
   properties:
     instance_id:
       type: string
-      title: Stable Kandev instance ID
+      title: Instance ID
+      description: Unique per Kandev installation and never changed; it is part of every Hindsight document ID. A restored copy that shares the same banks needs a different ID.
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
     kandev_url:
       type: string
-      title: Kandev base URL reachable from the plugin
+      title: Kandev URL
+      description: Kandev base URL reachable from the plugin process, including any proxy prefix. Plain HTTP is fine for localhost.
     kandev_pat:
       type: string
       secret: true
-      title: Dedicated workspace-viewer account PAT (required only when Kandev authentication is enabled)
+      title: Viewer account PAT
+      description: Token of a dedicated non-admin account with viewer access to the bound workspaces. Leave empty when Kandev authentication is disabled.
     hindsight_url:
       type: string
-      title: Hindsight API base URL
+      title: Hindsight URL
+      description: Hindsight API base URL. Plain HTTP is fine for localhost; other hosts need HTTPS or the advanced HTTP option.
     api_key:
       type: string
       secret: true
-      title: Private Hindsight writer API key
-    banks:
-      type: object
-      title: Authorized workspace ID to dedicated bank ID mapping
-      minProperties: 1
-      additionalProperties:
-        type: string
+      title: Hindsight API key
+      description: Writer key for the banks bound in Settings → Integrations → Hindsight. Keep it away from coding agents.
     interval_seconds:
       type: integer
+      title: Scan interval (seconds)
+      description: How often to look for newly archived tasks; task events trigger scans sooner.
       default: 300
       minimum: 10
       maximum: 86400
     allow_insecure_http:
       type: boolean
       default: false
-      title: Explicitly permit HTTP on a trusted private connection
-  required: [instance_id, kandev_url, hindsight_url, api_key, banks]
+      title: Allow plain HTTP to non-loopback hosts
+      description: Only for a trusted private network; the API key and PAT travel unencrypted.
+  required: [instance_id, kandev_url, hindsight_url, api_key]

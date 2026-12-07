@@ -3,7 +3,7 @@
 .DEFAULT_GOAL := build
 
 BIN := bin/kandev-plugin-hindsight
-VERSION := 0.1.0
+VERSION := 0.2.0
 STAGE := .build/stage
 PKG_OUT := kandev-plugin-hindsight-$(VERSION).tar.gz
 # Backend-owned plugin-pack requires an explicit root checkout, not an SDK replacement.
@@ -28,6 +28,7 @@ vet:
 
 test:
 	go test -race -count=1 ./server/...
+	node --test ui/bundle.test.js
 	sh scripts/test-verify-package.sh
 	sh scripts/test-verify-release-version.sh
 	sh scripts/test-check-tooling.sh
@@ -46,8 +47,9 @@ check-tooling:
 
 package: sdk-check check-tooling
 	rm -rf $(STAGE)
-	mkdir -p $(STAGE)/server
+	mkdir -p $(STAGE)/server $(STAGE)/ui
 	cp manifest.yaml README.md $(STAGE)/
+	cp ui/bundle.js $(STAGE)/ui/
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o $(STAGE)/server/plugin-linux-amd64 ./server/...
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(STAGE)/server/plugin-darwin-arm64 ./server/...
 	cd "$(KANDEV_TOOLING)/apps/backend" && GOWORK=off go run ./cmd/plugin-pack -dir "$(PLUGIN_ROOT)/$(STAGE)" -out "$(PLUGIN_ROOT)/$(PKG_OUT)"
@@ -57,8 +59,9 @@ package: sdk-check check-tooling
 
 package-host: sdk-check check-tooling
 	rm -rf $(STAGE)
-	mkdir -p $(STAGE)/server
+	mkdir -p $(STAGE)/server $(STAGE)/ui
 	cp manifest.yaml README.md $(STAGE)/
+	cp ui/bundle.js $(STAGE)/ui/
 	set -eu; host_platform="$$(go env GOOS)-$$(go env GOARCH)"; \
 		case "$$host_platform" in linux-amd64|darwin-arm64) ;; *) echo "Unsupported host platform: $$host_platform" >&2; exit 1 ;; esac; \
 		CGO_ENABLED=0 go build -o "$(STAGE)/server/plugin-$$host_platform" ./server/...; \

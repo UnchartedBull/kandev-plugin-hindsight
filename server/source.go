@@ -22,6 +22,8 @@ type sdkSource struct {
 	exact     pluginsdk.ExactHost
 	cfg       config
 	sourceURL string
+	/* Assigned once the engine opens the store; reads stay denied until then. */
+	bindings *bindingStore
 }
 
 // Inventory and transcript reads deliberately fail closed: no partial archive is retained.
@@ -34,14 +36,14 @@ func newSDKSource(host pluginsdk.Host, cfg config) (*sdkSource, error) {
 		return nil, errors.New("Kandev host does not support exact workspace queries and capability discovery; upgrade the host and grant exact workspace reads")
 	}
 	u, err := url.Parse(cfg.KandevURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && cfg.AllowInsecureHTTP)) || cfg.InstanceID == "" {
-		return nil, errors.New("configure an instance ID and an absolute credential-free Kandev URL (HTTPS unless insecure HTTP is explicitly allowed)")
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && plainHTTPAllowed(u, cfg))) || cfg.InstanceID == "" {
+		return nil, errors.New("configure an instance ID and an absolute credential-free Kandev URL (HTTPS unless loopback or insecure HTTP is explicitly allowed)")
 	}
 	return &sdkSource{queries: queries, exact: exact, cfg: cfg, sourceURL: strings.TrimRight(u.String(), "/")}, nil
 }
 
 func (s *sdkSource) authorized(workspace string) bool {
-	return workspace != "" && s.cfg.Banks[workspace] != ""
+	return s.bindings != nil && s.bindings.enabledBank(workspace) != ""
 }
 
 func (s *sdkSource) capabilities(ctx context.Context, workspace string, methods ...string) error {

@@ -20,7 +20,8 @@ elif [ -f "$input" ]; then
 	awk '
 		/^\// { exit 1 }
 		{ sub(/^\.\//, ""); sub(/\/$/, "") }
-		$0 == "" || $0 == "." || $0 == "server" { next }
+		$0 == "" || $0 == "." || $0 == "server" || $0 == "ui" { next }
+		$0 == "ui/bundle.js" { next }
 		$0 == "manifest.yaml" || $0 == "README.md" || $0 == "checksums.txt" { next }
 		$0 == "server/plugin-linux-amd64" || $0 == "server/plugin-darwin-arm64" { next }
 		{ exit 1 }
@@ -86,9 +87,10 @@ esac
 for executable in $executable_paths; do
 	[ -f "$package_dir/$executable" ] || fail "missing declared executable: $executable"
 done
-unexpected_dir=$(cd "$package_dir" && find . -type d -print | sed 's#^\./##' | awk '$0 != "." && $0 != "server" { print; exit }')
+unexpected_dir=$(cd "$package_dir" && find . -type d -print | sed 's#^\./##' | awk '$0 != "." && $0 != "server" && $0 != "ui" { print; exit }')
 [ -z "$unexpected_dir" ] || fail "package contains an unexpected directory: $unexpected_dir"
-expected_files=$(printf '%s\n' manifest.yaml README.md checksums.txt $executable_paths | LC_ALL=C sort)
+[ -f "$package_dir/ui/bundle.js" ] || fail 'missing required file: ui/bundle.js'
+expected_files=$(printf '%s\n' manifest.yaml README.md checksums.txt ui/bundle.js $executable_paths | LC_ALL=C sort)
 actual_files=$(cd "$package_dir" && find . -type f -print | sed 's#^\./##' | LC_ALL=C sort)
 [ "$actual_files" = "$expected_files" ] || fail 'unexpected package file inventory'
 checksum_entries=$(awk '
@@ -97,7 +99,7 @@ checksum_entries=$(awk '
 	END { if (NR == 0 || invalid) exit 1 }
 ' "$package_dir/checksums.txt") || fail 'checksums.txt has invalid lines'
 checksum_files=$(printf '%s\n' "$checksum_entries" | LC_ALL=C sort)
-expected_checksum_files=$(printf '%s\n' manifest.yaml README.md $executable_paths | LC_ALL=C sort)
+expected_checksum_files=$(printf '%s\n' manifest.yaml README.md ui/bundle.js $executable_paths | LC_ALL=C sort)
 [ "$checksum_files" = "$expected_checksum_files" ] || fail 'checksums.txt does not list every package file exactly once'
 if command -v sha256sum >/dev/null 2>&1; then
 	(cd "$package_dir" && sha256sum -c checksums.txt) || fail 'checksum verification failed'
