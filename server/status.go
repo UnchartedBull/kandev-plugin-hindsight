@@ -236,7 +236,8 @@ const (
 	maxProblemChecks  = 50
 )
 
-func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, workspace string) (*pluginsdk.PluginActionResponse, error) {
+/* workspaceStatus lists problems after the cursor task ID; the page ends at the list or check budget and returns the next cursor. */
+func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, workspace, after string) (*pluginsdk.PluginActionResponse, error) {
 	b, bound := eng.bindings.get(workspace)
 	if !bound {
 		return jsonAction(map[string]any{"bound": false}), nil
@@ -251,7 +252,7 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	listed, hidden, more := []problemTask{}, 0, 0
+	listed, hidden, more, next := []problemTask{}, 0, 0, ""
 	if len(ids) > 0 {
 		p.mu.RLock()
 		src := p.source
@@ -262,18 +263,24 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 				return nil, ctx.Err()
 			}
 		}
-		checks := 0
+		checks, last := 0, ""
 		for _, id := range ids {
-			/* No conversation grants means none of the titles may be shown; a full list or check budget means "not shown", not "hidden". */
+			if id <= after {
+				continue
+			}
+			/* No conversation grants means none of the titles may be shown, on any page. */
 			if access == nil {
 				hidden++
 				continue
 			}
 			if len(listed) >= maxListedProblems || checks >= maxProblemChecks {
+				/* Not checked yet: reachable through the next page, so not counted as hidden. */
 				more++
+				next = last
 				continue
 			}
 			checks++
+			last = id
 			t, err := access.task(ctx, id)
 			if err != nil {
 				return nil, err
@@ -285,7 +292,7 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 			listed = append(listed, problemTask{ID: id, Title: t.Task.Title, Error: problems[id]})
 		}
 	}
-	out["problems"], out["hidden"], out["more"] = listed, hidden, more
+	out["problems"], out["hidden"], out["more"], out["next"] = listed, hidden, more, next
 	return jsonAction(out), nil
 }
 

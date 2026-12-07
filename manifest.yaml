@@ -1,6 +1,6 @@
 id: kandev-plugin-hindsight
 api_version: 2
-version: 0.3.0
+version: 0.3.1
 display_name: Hindsight Task Memory
 description: Evidence-linked archive ingestion and scoped task recall.
 author: UnchartedBull

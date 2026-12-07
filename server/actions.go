@@ -44,7 +44,12 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 	workspace := req.Context.WorkspaceID
 	switch req.ActionKey {
 	case "status.workspace":
-		return p.workspaceStatus(ctx, eng, workspace)
+		/* The body is only a page cursor; it carries no authority. */
+		var input struct {
+			After string `json:"after"`
+		}
+		_ = json.Unmarshal(req.Body, &input)
+		return p.workspaceStatus(ctx, eng, workspace, input.After)
 	case "status.scan":
 		select {
 		case p.wake <- struct{}{}:

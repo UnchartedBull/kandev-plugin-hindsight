@@ -3,7 +3,7 @@
 .DEFAULT_GOAL := build
 
 BIN := bin/kandev-plugin-hindsight
-VERSION := 0.3.0
+VERSION := 0.3.1
 STAGE := .build/stage
 PKG_OUT := kandev-plugin-hindsight-$(VERSION).tar.gz
 # Backend-owned plugin-pack requires an explicit root checkout, not an SDK replacement.
