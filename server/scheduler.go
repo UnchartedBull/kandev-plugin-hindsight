@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -23,18 +22,13 @@ type reconcileReply struct {
 	Retry bool `json:"retry"`
 }
 
-func scheduleReconciliation(ctx context.Context, cfg config) error {
+func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string) error {
 	endpoint, err := url.JoinPath(cfg.KandevURL, "api", "plugins", pluginID, "webhooks", "reconcile")
 	if err != nil {
 		return errors.New("invalid Kandev reconciliation URL")
 	}
 	/* Outlives the handler's own deadline so a slow batch reports its result instead of a client timeout. */
 	client := &http.Client{Timeout: requestTimeout + 10*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	workspaces := make([]string, 0, len(cfg.Banks))
-	for workspace := range cfg.Banks {
-		workspaces = append(workspaces, workspace)
-	}
-	sort.Strings(workspaces)
 	var failures []error
 	for _, workspace := range workspaces {
 		for {
@@ -109,12 +103,11 @@ func (p *hindsightPlugin) HandleWebhook(ctx context.Context, req *pluginsdk.Webh
 	}
 	p.mu.RLock()
 	eng := p.engine
-	bank := p.cfg.Banks[input.Workspace]
 	p.mu.RUnlock()
 	if eng == nil {
 		return &pluginsdk.WebhookResponse{Status: 503}, nil
 	}
-	if bank == "" {
+	if eng.bindings.enabledBank(input.Workspace) == "" {
 		return &pluginsdk.WebhookResponse{Status: 403}, nil
 	}
 	/* This live, authenticated invocation is the authority for all Host reads; never detach its context. */

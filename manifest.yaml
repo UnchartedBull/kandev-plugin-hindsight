@@ -1,6 +1,6 @@
 id: kandev-plugin-hindsight
 api_version: 2
-version: 0.1.0
+version: 0.2.0
 display_name: Hindsight Task Memory
 description: Evidence-linked archive ingestion and scoped task recall.
 author: UnchartedBull
@@ -23,6 +23,20 @@ webhooks:
     method: POST
     access: authenticated
     max_body_bytes: 1024
+
+# Admin-only: binding a workspace sends its archive to a bank with the instance-wide writer key.
+actions:
+  - key: banks.get
+    scope: workspace
+    access: admin
+    max_body_bytes: 256
+  - key: banks.set
+    scope: workspace
+    access: admin
+    max_body_bytes: 1024
+
+ui:
+  bundle: /ui/bundle.js
 
 agent_tools:
   - name: recall
@@ -64,12 +78,6 @@ config_schema:
       type: string
       secret: true
       title: Private Hindsight writer API key
-    banks:
-      type: object
-      title: Authorized workspace ID to dedicated bank ID mapping
-      minProperties: 1
-      additionalProperties:
-        type: string
     interval_seconds:
       type: integer
       default: 300
@@ -79,4 +87,4 @@ config_schema:
       type: boolean
       default: false
       title: Explicitly permit HTTP on a trusted private connection
-  required: [instance_id, kandev_url, hindsight_url, api_key, banks]
+  required: [instance_id, kandev_url, hindsight_url, api_key]

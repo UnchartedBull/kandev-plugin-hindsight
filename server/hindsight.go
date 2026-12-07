@@ -206,6 +206,29 @@ func (c *hindsightClient) Operation(ctx context.Context, bank, id string) (opera
 	return response.operation, nil
 }
 
+type bankInfo struct {
+	ID    string `json:"bank_id"`
+	Name  string `json:"name"`
+	Alias string `json:"display_alias"`
+}
+
+/* Banks lists banks visible to the writer key matching q ("" for all); truncated means more exist than one page holds. */
+func (c *hindsightClient) Banks(ctx context.Context, q string) (banks []bankInfo, truncated bool, err error) {
+	var response struct {
+		Banks []bankInfo `json:"banks"`
+		Total int        `json:"total"`
+	}
+	query := url.Values{"limit": {"1000"}}
+	if q != "" {
+		query.Set("q", q)
+	}
+	endpoint := strings.TrimRight(c.base.String(), "/") + "/v1/default/banks?" + query.Encode()
+	if err := c.request(ctx, http.MethodGet, endpoint, nil, &response); err != nil {
+		return nil, false, err
+	}
+	return response.Banks, response.Total > len(response.Banks), nil
+}
+
 func validOperationUUID(id string) bool {
 	if len(id) != 36 {
 		return false

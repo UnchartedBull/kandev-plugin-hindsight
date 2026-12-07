@@ -36,19 +36,6 @@ func parseConfig(values map[string]any) (config, error) {
 	if !identityPattern.MatchString(cfg.InstanceID) {
 		return cfg, errors.New("instance_id must be a stable non-secret identifier")
 	}
-	if len(cfg.Banks) == 0 {
-		return cfg, errors.New("banks must explicitly map authorized workspace IDs to bank IDs")
-	}
-	seen := make(map[string]bool)
-	for workspace, bank := range cfg.Banks {
-		if !identityPattern.MatchString(workspace) || !identityPattern.MatchString(bank) {
-			return cfg, errors.New("workspace and bank IDs must be non-secret identifiers")
-		}
-		if seen[bank] {
-			return cfg, errors.New("each workspace must have a separate bank")
-		}
-		seen[bank] = true
-	}
 	if cfg.IntervalSeconds == 0 {
 		cfg.IntervalSeconds = 300
 	}

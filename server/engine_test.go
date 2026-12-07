@@ -71,7 +71,7 @@ func (m *testMemory) Operation(_ context.Context, _, id string) (operation, erro
 
 func engineFixture(t *testing.T) (*engine, *testSource, *testMemory) {
 	t.Helper()
-	cfg := config{InstanceID: "instance", Banks: map[string]string{"workspace": "bank"}}
+	cfg := config{InstanceID: "instance", LegacyBanks: map[string]string{"workspace": "bank"}}
 	src := &testSource{refs: []taskRef{{ID: "task", Archived: true}}, doc: document{
 		ID: "instance/workspace/task", Content: "The first approach failed; no deployment was performed.",
 		Metadata: map[string]string{"workspace_id": "workspace", "task_id": "task"},

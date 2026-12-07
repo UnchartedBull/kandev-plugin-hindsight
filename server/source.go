@@ -22,6 +22,8 @@ type sdkSource struct {
 	exact     pluginsdk.ExactHost
 	cfg       config
 	sourceURL string
+	/* Assigned once the engine opens the store; reads stay denied until then. */
+	bindings *bindingStore
 }
 
 // Inventory and transcript reads deliberately fail closed: no partial archive is retained.
@@ -41,7 +43,7 @@ func newSDKSource(host pluginsdk.Host, cfg config) (*sdkSource, error) {
 }
 
 func (s *sdkSource) authorized(workspace string) bool {
-	return workspace != "" && s.cfg.Banks[workspace] != ""
+	return s.bindings != nil && s.bindings.enabledBank(workspace) != ""
 }
 
 func (s *sdkSource) capabilities(ctx context.Context, workspace string, methods ...string) error {

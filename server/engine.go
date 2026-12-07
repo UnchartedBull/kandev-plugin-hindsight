@@ -45,14 +45,16 @@ const (
 var errRetryScheduled = errors.New("Hindsight ingestion failed; a retry is scheduled with backoff")
 
 type engine struct {
-	cfg     config
-	source  source
-	memory  memory
-	dir     string
-	budget  time.Duration
-	mu      sync.Mutex
-	cursors map[string]string
-	lock    *os.File
+	cfg      config
+	source   source
+	memory   memory
+	dir      string
+	budget   time.Duration
+	mu       sync.Mutex
+	cursors  map[string]string
+	lock     *os.File
+	bindings *bindingStore
+	claimed  map[string]bool
 }
 
 func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) {
@@ -73,7 +75,18 @@ func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) 
 	if err != nil {
 		return nil, errors.New("cannot open plugin state lock")
 	}
-	return &engine{cfg: cfg, source: src, memory: mem, dir: dir, budget: batchBudget, lock: lock}, nil
+	bindings, err := openBindings(dir, cfg.LegacyBanks)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return &engine{cfg: cfg, source: src, memory: mem, dir: dir, budget: batchBudget, lock: lock, bindings: bindings, claimed: make(map[string]bool)}, nil
+}
+
+/* bank is the workspace's bound bank even while disabled, so existing records keep validating. */
+func (e *engine) bank(workspace string) string {
+	b, _ := e.bindings.get(workspace)
+	return b.Bank
 }
 
 func (e *engine) recordPath(workspace, task string) string {
@@ -83,7 +96,7 @@ func (e *engine) recordPath(workspace, task string) string {
 
 func (e *engine) load(workspace, task string) (syncRecord, error) {
 	path := e.recordPath(workspace, task)
-	r := syncRecord{Instance: e.cfg.InstanceID, Workspace: workspace, Task: task, Bank: e.cfg.Banks[workspace]}
+	r := syncRecord{Instance: e.cfg.InstanceID, Workspace: workspace, Task: task, Bank: e.bank(workspace)}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return r, nil
@@ -104,7 +117,7 @@ func (e *engine) load(workspace, task string) (syncRecord, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return r, errors.New("invalid synchronization record trailer")
 	}
-	if r.Instance != e.cfg.InstanceID || r.Workspace != workspace || r.Task != task || r.Bank != e.cfg.Banks[workspace] {
+	if r.Instance != e.cfg.InstanceID || r.Workspace != workspace || r.Task != task || r.Bank != e.bank(workspace) {
 		return r, errors.New("synchronization identity or bank mapping changed")
 	}
 	return r, nil
@@ -118,35 +131,13 @@ func (e *engine) save(r syncRecord) error {
 	if len(data) > 32<<20 {
 		return errors.New("task export exceeds synchronization record limit; no content was truncated")
 	}
-	f, err := os.CreateTemp(e.dir, ".pending-*")
-	if err != nil {
-		return errors.New("cannot create synchronization record")
+	if !e.claimed[r.Workspace] {
+		if err := e.bindings.claim(r.Workspace, r.Bank); err != nil {
+			return err
+		}
+		e.claimed[r.Workspace] = true
 	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return errors.New("cannot write synchronization record")
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return errors.New("cannot sync synchronization record")
-	}
-	if err := f.Close(); err != nil {
-		return errors.New("cannot close synchronization record")
-	}
-	if err := os.Rename(name, e.recordPath(r.Workspace, r.Task)); err != nil {
-		return errors.New("cannot replace synchronization record")
-	}
-	dir, err := os.Open(e.dir)
-	if err != nil {
-		return errors.New("cannot open synchronization directory")
-	}
-	defer dir.Close()
-	if err := dir.Sync(); err != nil {
-		return errors.New("cannot sync synchronization directory")
-	}
-	return nil
+	return writeFileAtomic(e.recordPath(r.Workspace, r.Task), data)
 }
 
 /* ReconcileNext advances one bounded batch; the caller repeats while it reports more work. */
@@ -158,8 +149,8 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 		return false, errors.New("another plugin process is reconciling; retrying on the next scan")
 	}
 	defer syscall.Flock(int(e.lock.Fd()), syscall.LOCK_UN)
-	if e.cfg.Banks[workspace] == "" {
-		return false, errors.New("workspace is not configured for export")
+	if e.bindings.enabledBank(workspace) == "" {
+		return false, errors.New("workspace is not enabled for export")
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -335,6 +326,7 @@ func (e *engine) close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.lock.Close()
+	e.bindings.close()
 }
 
 func newOperationID() (string, error) {
