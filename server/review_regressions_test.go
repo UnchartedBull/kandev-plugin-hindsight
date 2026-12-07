@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,5 +132,86 @@ func TestMissingBankIsNotMistakenForLostOperation(t *testing.T) {
 	}
 	if _, err := client.Operation(t.Context(), "bank", testOperationID); !errors.Is(err, errOperationNotFound) {
 		t.Fatalf("operation lookup 404 must allow replay: %v", err)
+	}
+}
+
+type rejectingMemory struct {
+	testMemory
+	reject bool
+}
+
+func (m *rejectingMemory) Retain(ctx context.Context, bank string, d document) (string, error) {
+	if m.reject {
+		m.calls = append(m.calls, d)
+		return "", fmt.Errorf("%w: %v", errRetainRejected, statusError(422))
+	}
+	return m.testMemory.Retain(ctx, bank, d)
+}
+
+func TestDefinitiveRejectionBacksOffAndAcceptsLaterRevision(t *testing.T) {
+	eng, src, _ := engineFixture(t)
+	mem := &rejectingMemory{reject: true}
+	eng.memory = mem
+	if err := reconcileResult(eng); !errors.Is(err, errRetryScheduled) {
+		t.Fatalf("rejected snapshot was not abandoned with backoff: %v", err)
+	}
+	if err := reconcileResult(eng); !errors.Is(err, errRetryScheduled) || len(mem.calls) != 1 {
+		t.Fatal("rejected snapshot was replayed instead of waiting for backoff")
+	}
+	r, err := eng.load("workspace", "task")
+	if err != nil || r.PendingHash != "" || r.Submitting || r.Failures != 1 {
+		t.Fatalf("rejected snapshot stayed pinned: %+v %v", r, err)
+	}
+	mem.reject = false
+	src.refs[0].Revision = "corrected"
+	src.doc.Content = "Shortened, corrected evidence."
+	reconcile(t, eng)
+	if len(mem.calls) != 2 || mem.calls[1].Content != src.doc.Content {
+		t.Fatal("corrected revision was not submitted after a definitive rejection")
+	}
+}
+
+func TestRetainClassifiesOnlyDefinitiveRejections(t *testing.T) {
+	for _, tc := range []struct {
+		code     int
+		rejected bool
+	}{{400, true}, {413, true}, {422, true}, {401, false}, {404, false}, {429, false}, {500, false}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.code) }))
+		_, err := testHindsightClient(t, server).Retain(t.Context(), "bank", testDocument())
+		server.Close()
+		if err == nil || errors.Is(err, errRetainRejected) != tc.rejected {
+			t.Errorf("HTTP %d: rejected=%v, want %v (%v)", tc.code, errors.Is(err, errRetainRejected), tc.rejected, err)
+		}
+	}
+}
+
+type configHost struct {
+	*fakeSourceHost
+	values map[string]any
+}
+
+func (h configHost) GetConfig(context.Context) (map[string]any, error) { return h.values, nil }
+
+func TestRepeatedSetHostReplacesLoopAndEngine(t *testing.T) {
+	t.Setenv("KANDEV_PLUGIN_DATA_DIR", t.TempDir())
+	_, _, source := sourceFixture(t)
+	host := configHost{fakeSourceHost: source, values: map[string]any{"instance_id": "instance", "kandev_url": "http://127.0.0.1:1", "hindsight_url": "http://127.0.0.1:1", "api_key": "key", "banks": map[string]any{"workspace": "bank"}, "allow_insecure_http": true, "interval_seconds": 3600}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &hindsightPlugin{ctx: ctx, wake: make(chan struct{}, 1)}
+	p.SetHost(host)
+	first, firstStop := p.engine, p.stop
+	if first == nil || firstStop == nil {
+		t.Fatal("first SetHost did not configure the plugin")
+	}
+	p.SetHost(host)
+	if p.engine == first {
+		t.Fatal("second SetHost kept the old engine")
+	}
+	if first.lock.Fd() != ^uintptr(0) {
+		t.Fatal("previous engine's lock file was leaked")
+	}
+	if _, err := first.ReconcileNext(ctx, "workspace"); err == nil {
+		t.Fatal("previous engine can still reconcile after replacement")
 	}
 }

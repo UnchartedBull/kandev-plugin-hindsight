@@ -40,10 +40,12 @@ its UI or creature-specific code: this plugin is backend-only.
   whose Kandev revision is unchanged skip the transcript read for up to 24 hours;
   because message edits don't change the task revision, each task is fully
   revalidated daily, and reopened (live) tasks on every scan.
-- Acceptance is not completion. A failed operation is retried as a replacement
-  with backoff (15 minutes doubling to 24 hours), or immediately if the task
-  changes. Cancellation requires operator recovery because stopping work is
-  cooperative. Failures are logged per task.
+- Acceptance is not completion. A failed operation, or a request Hindsight
+  definitively rejects (e.g. 400/413/422), is retried as a replacement with backoff
+  (15 minutes doubling to 24 hours), or immediately if the task changes. Transport
+  errors, 5xx, auth, 404 and throttling keep replaying the same operation UUID.
+  Cancellation requires operator recovery because stopping work is cooperative.
+  Failures are logged per task.
 - The `recall` tool selects the bank from Kandev's verified workspace context,
   requires the caller to be able to read task conversations, and checks each
   returned source task against the caller's current access. Facts from deleted

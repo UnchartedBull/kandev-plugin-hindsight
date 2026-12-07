@@ -47,14 +47,22 @@ func TestSanitizePrivateBlocks(t *testing.T) {
 		if strings.Contains(clean, "private-unexportable-text") || !strings.Contains(clean, "Decision: keep PostgreSQL.") || !strings.Contains(clean, "Visible rationale: durability.") {
 			t.Errorf("failed block isolation for %s: %q", tag, clean)
 		}
-		clean = sanitizeText("Decision: keep PostgreSQL.\n<" + tag + ">unterminated-private-text")
-		if strings.Contains(clean, "unterminated-private-text") {
-			t.Errorf("exported unterminated %s", tag)
+		clean = sanitizeText("Decision: keep PostgreSQL.\n<" + tag + ">unterminated-text")
+		if reasoningTag(tag) == strings.Contains(clean, "unterminated-text") || !strings.Contains(clean, "Decision: keep PostgreSQL.") {
+			t.Errorf("unterminated %s: reasoning must be dropped, prose kept: %q", tag, clean)
 		}
 	}
 	clean := sanitizeText("before<thinking>outer-private<thinking>inner-private</thinking>tail-private</thinking>after")
 	if strings.Contains(clean, "private") || !strings.HasSuffix(clean, "after") {
 		t.Errorf("nested private block leaked: %q", clean)
+	}
+	clean = sanitizeText("Avoid <system> prompts here; use the config file.\n<thinking>private</thinking>Done.")
+	if !strings.Contains(clean, "Avoid  prompts here; use the config file.") || strings.Contains(clean, ">private<") || !strings.HasSuffix(clean, "Done.") {
+		t.Errorf("unclosed prose tag swallowed the rest of the message: %q", clean)
+	}
+	clean = sanitizeText("a<thinking>secret<system>nested-open</thinking>after")
+	if strings.Contains(clean, "secret") || strings.Contains(clean, "nested-open") || !strings.HasSuffix(clean, "after") {
+		t.Errorf("mismatched inner tag swallowed text after the outer block: %q", clean)
 	}
 	for _, text := range []string{"before</thinking>after", "before<thinking/>after"} {
 		clean = sanitizeText(text)

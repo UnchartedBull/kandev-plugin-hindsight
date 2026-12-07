@@ -26,42 +26,74 @@ var textURLs = regexp.MustCompile(`(?i)\b(?:https?|ftp|ssh|postgres(?:ql)?|mysql
 var secretQueryKey = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|credential|api[-_]?key|access[-_]?key|authorization|signature|^key$|^auth$|^sig$)`)
 var hiddenTokens = regexp.MustCompile(`(?i)<(/?)(system-reminder|system-notice|system|thinking|analysis|hidden|private|assistant_thinking|redacted_thinking|antml:thinking)(?:\s[^>]*)?\s*/?>`)
 
+const privatePlaceholder = "[PRIVATE BLOCK REMOVED]"
+
+/* Only reasoning blocks are private when left open; other tag names in prose (e.g. "<system> prompt") are just text. */
+func reasoningTag(name string) bool {
+	switch name {
+	case "thinking", "analysis", "assistant_thinking", "redacted_thinking", "antml:thinking":
+		return true
+	}
+	return false
+}
+
 func removePrivateBlocks(text string) string {
-	if !hiddenTokens.MatchString(text) {
+	matches := hiddenTokens.FindAllStringSubmatchIndex(text, -1)
+	if matches == nil {
 		return text
 	}
+	type opener struct {
+		name string
+		end  int
+	}
 	var out strings.Builder
-	var stack []string
-	position, visibleStart := 0, 0
-	for {
-		match := hiddenTokens.FindStringSubmatchIndex(text[position:])
-		if match == nil {
-			break
-		}
-		start, end := position+match[0], position+match[1]
-		name := strings.ToLower(text[position+match[4] : position+match[5]])
-		closing := match[2] != match[3]
-		if !closing {
+	var stack []opener
+	visible := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		name := strings.ToLower(text[m[4]:m[5]])
+		switch {
+		case m[2] == m[3] && strings.HasSuffix(text[start:end], "/>"):
 			if len(stack) == 0 {
-				out.WriteString(text[visibleStart:start])
-				out.WriteString("[PRIVATE BLOCK REMOVED]")
+				out.WriteString(text[visible:start])
+				out.WriteString(privatePlaceholder)
+				visible = end
 			}
-			if !strings.HasSuffix(text[start:end], "/>") {
-				stack = append(stack, name)
+		case m[2] == m[3]:
+			if len(stack) == 0 {
+				out.WriteString(text[visible:start])
+				visible = start
 			}
-		} else if len(stack) > 0 && stack[len(stack)-1] == name {
-			stack = stack[:len(stack)-1]
-		} else if len(stack) == 0 {
-			out.WriteString(text[visibleStart:start])
+			stack = append(stack, opener{name: name, end: end})
+		default:
+			/* Unwind to the matching opener so an inner unclosed tag can't swallow text after the outer block. */
+			i := len(stack) - 1
+			for i >= 0 && stack[i].name != name {
+				i--
+			}
+			if i < 0 {
+				if len(stack) == 0 {
+					out.WriteString(text[visible:start])
+					visible = end
+				}
+				continue
+			}
+			stack = stack[:i]
+			if len(stack) == 0 {
+				out.WriteString(privatePlaceholder)
+				visible = end
+			}
 		}
-		if len(stack) == 0 {
-			visibleStart = end
-		}
-		position = end
 	}
 	if len(stack) == 0 {
-		out.WriteString(text[visibleStart:])
+		out.WriteString(text[visible:])
+		return out.String()
 	}
+	if reasoningTag(stack[0].name) {
+		out.WriteString(privatePlaceholder)
+		return out.String()
+	}
+	out.WriteString(removePrivateBlocks(text[stack[0].end:]))
 	return out.String()
 }
 

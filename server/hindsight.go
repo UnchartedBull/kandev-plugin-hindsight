@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -28,6 +29,9 @@ type hindsightClient struct {
 	replayMu       sync.Mutex
 	replayVerified bool
 }
+
+/* errRetainRejected marks a payload Hindsight will never accept as-is, as opposed to an ambiguous failure. */
+var errRetainRejected = errors.New("Hindsight rejected the retain request")
 
 var _ memory = (*hindsightClient)(nil)
 
@@ -104,17 +108,17 @@ func (c *hindsightClient) request(ctx context.Context, method, endpoint string, 
 
 func (c *hindsightClient) Retain(ctx context.Context, bank string, doc document) (string, error) {
 	if strings.TrimSpace(bank) == "" || strings.TrimSpace(doc.ID) == "" || strings.TrimSpace(doc.Metadata["source_hash"]) == "" || !validOperationUUID(doc.OperationID) {
-		return "", errors.New("retain requires bank, stable document ID, source_hash, and operation UUID")
+		return "", fmt.Errorf("%w: missing bank, document ID, source_hash or operation UUID", errRetainRejected)
 	}
 	if len(doc.Content) > maxHindsightBody {
-		return "", errors.New("Hindsight document exceeds 16 MiB limit")
+		return "", fmt.Errorf("%w: document exceeds 16 MiB", errRetainRejected)
 	}
 	if err := c.VerifyReplaySupport(ctx); err != nil {
 		return "", err
 	}
 	clean := sanitizeDocumentSecrets(doc, c.key, c.kandevPAT)
 	if clean.ID != doc.ID || clean.Metadata["source_hash"] != doc.Metadata["source_hash"] {
-		return "", errors.New("retain identity contains sensitive text")
+		return "", fmt.Errorf("%w: retain identity contains sensitive text", errRetainRejected)
 	}
 	doc = clean
 	var response struct {
@@ -125,10 +129,15 @@ func (c *hindsightClient) Retain(ctx context.Context, bank string, doc document)
 	}
 	body := retainEnvelope{[]document{doc}, true, doc.OperationID}
 	if err := c.request(ctx, http.MethodPost, c.endpoint(bank, "/memories"), body, &response); err != nil {
+		/* Other 4xx mean this exact payload will never be accepted; auth, missing bank, timeouts, conflicts and throttling can clear unchanged. */
+		var status statusError
+		if errors.As(err, &status) && status >= 400 && status < 500 && !slices.Contains([]statusError{401, 403, 404, 408, 409, 429}, status) {
+			return "", fmt.Errorf("%w: %v", errRetainRejected, err)
+		}
 		return "", err
 	}
 	if !response.Success || !response.Async || response.ID != doc.OperationID || len(response.IDs) > 1 || (len(response.IDs) == 1 && response.IDs[0] != response.ID) {
-		return "", errors.New("Hindsight did not acknowledge one asynchronous retain operation")
+		return "", fmt.Errorf("%w: Hindsight did not acknowledge one asynchronous retain operation", errRetainRejected)
 	}
 	return response.ID, nil
 }

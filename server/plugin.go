@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ type hindsightPlugin struct {
 	client *hindsightClient
 	source *sdkSource
 	wake   chan struct{}
+	stop   context.CancelFunc
 }
 
 func (p *hindsightPlugin) SetHost(host pluginsdk.Host) {
@@ -53,26 +55,35 @@ func (p *hindsightPlugin) SetHost(host pluginsdk.Host) {
 		log.Print("KANDEV_PLUGIN_DATA_DIR is required")
 		return
 	}
-	eng, err := newEngine(cfg, src, client, dataDir+"/sync")
+	eng, err := newEngine(cfg, src, client, filepath.Join(dataDir, "sync"))
 	if err != nil {
 		log.Print(err)
 		return
 	}
+	/* A repeated SetHost (e.g. broker reconnect) replaces the previous loop and engine instead of adding a second. */
+	runCtx, stop := context.WithCancel(p.ctx)
 	p.mu.Lock()
-	p.cfg, p.client, p.engine, p.source = cfg, client, eng, src
+	previousStop, previous := p.stop, p.engine
+	p.cfg, p.client, p.engine, p.source, p.stop = cfg, client, eng, src, stop
 	p.mu.Unlock()
-	go p.run(cfg, time.Duration(cfg.IntervalSeconds)*time.Second)
+	if previousStop != nil {
+		previousStop()
+	}
+	if previous != nil {
+		previous.close()
+	}
+	go p.run(runCtx, cfg, time.Duration(cfg.IntervalSeconds)*time.Second)
 }
 
-func (p *hindsightPlugin) run(cfg config, interval time.Duration) {
+func (p *hindsightPlugin) run(ctx context.Context, cfg config, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := scheduleReconciliation(p.ctx, cfg); err != nil && p.ctx.Err() == nil {
+		if err := scheduleReconciliation(ctx, cfg); err != nil && ctx.Err() == nil {
 			log.Print("Hindsight reconciliation incomplete; check viewer PAT, workspace grants, export limits, and ingestion operations")
 		}
 		select {
-		case <-p.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-p.wake:

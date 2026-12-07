@@ -202,28 +202,28 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 }
 
 func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string, archived bool) error {
+	if r.PendingHash != "" && r.OperationID == "" {
+		return errors.New("pending synchronization record has no operation identity")
+	}
+	if r.PendingHash != "" && r.Submitting {
+		if err := e.submitOrBackoff(ctx, &r); err != nil {
+			return err
+		}
+	}
 	if r.PendingHash != "" {
-		if r.OperationID == "" {
-			return errors.New("pending synchronization record has no operation identity")
-		}
-		if r.Submitting {
-			if err := e.submit(ctx, &r); err != nil {
-				return err
-			}
-		}
 		op, err := e.memory.Operation(ctx, r.Bank, r.OperationID)
-		if errors.Is(err, errOperationNotFound) {
+		switch {
+		case errors.Is(err, errOperationNotFound):
 			r.Submitting = true
 			if err := e.save(r); err != nil {
 				return err
 			}
-			return e.submit(ctx, &r)
-		}
-		if err != nil {
+			if err := e.submitOrBackoff(ctx, &r); err != nil || r.PendingHash != "" {
+				return err
+			}
+		case err != nil:
 			return err
-		}
-		switch op.Status {
-		case "completed":
+		case op.Status == "completed":
 			r.CompletedHash = r.PendingHash
 			/* Hindsight keeps the source text; only the identity is needed to remember the task was exported. */
 			r.Document = document{ID: r.Document.ID}
@@ -233,18 +233,14 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string, ar
 			if err := e.save(r); err != nil {
 				return err
 			}
-		case "cancelled":
+		case op.Status == "cancelled":
 			return errors.New("cancelled ingestion requires operator recovery after confirming all work has stopped")
-		case "failed":
+		case op.Status == "failed":
 			/* Hindsight already retried internally; back off so a broken revision doesn't monopolise the memory LLM. */
-			r.Failures++
-			r.RetryAfter = time.Now().Add(min(15*time.Minute<<min(r.Failures-1, 7), 24*time.Hour)).UTC().Format(time.RFC3339)
-			r.PendingHash, r.OperationID, r.Submitting = "", "", false
-			r.CompletedHash = ""
-			if err := e.save(r); err != nil {
+			if err := e.backoff(&r); err != nil {
 				return err
 			}
-		case "pending", "processing":
+		case op.Status == "pending", op.Status == "processing":
 			return nil
 		default:
 			return errors.New("unknown Hindsight operation status")
@@ -292,7 +288,25 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string, ar
 	if err := e.save(r); err != nil {
 		return err
 	}
-	return e.submit(ctx, &r)
+	if err := e.submitOrBackoff(ctx, &r); err != nil {
+		return err
+	}
+	if r.PendingHash == "" {
+		return errRetryScheduled
+	}
+	return nil
+}
+
+/*
+submitOrBackoff replays the persisted operation. A definitive rejection abandons that snapshot with backoff
+so a later revision can replace it; ambiguous failures keep the UUID for replay. Returns nil after abandoning.
+*/
+func (e *engine) submitOrBackoff(ctx context.Context, r *syncRecord) error {
+	err := e.submit(ctx, r)
+	if !errors.Is(err, errRetainRejected) {
+		return err
+	}
+	return e.backoff(r)
 }
 
 func (e *engine) submit(ctx context.Context, r *syncRecord) error {
@@ -303,10 +317,24 @@ func (e *engine) submit(ctx context.Context, r *syncRecord) error {
 		return err
 	}
 	if opID != r.OperationID {
-		return errors.New("Hindsight did not honor the persisted operation identity")
+		return fmt.Errorf("%w: operation identity not honored", errRetainRejected)
 	}
 	r.Submitting = false
 	return e.save(*r)
+}
+
+func (e *engine) backoff(r *syncRecord) error {
+	r.Failures++
+	r.RetryAfter = time.Now().Add(min(15*time.Minute<<min(r.Failures-1, 7), 24*time.Hour)).UTC().Format(time.RFC3339)
+	r.PendingHash, r.OperationID, r.Submitting = "", "", false
+	r.CompletedHash = ""
+	return e.save(*r)
+}
+
+func (e *engine) close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lock.Close()
 }
 
 func newOperationID() (string, error) {
