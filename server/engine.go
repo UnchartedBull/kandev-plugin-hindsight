@@ -30,6 +30,7 @@ type syncRecord struct {
 	Submitting    bool     `json:"submitting"`
 	Failures      int      `json:"failures"`
 	RetryAfter    string   `json:"retry_after"`
+	VerifiedAt    string   `json:"verified_at"`
 }
 
 const (
@@ -37,6 +38,8 @@ const (
 	exportFormat = "v2"
 	/* Leaves headroom under the 25 s handler deadline for the task already in flight. */
 	batchBudget = 15 * time.Second
+	/* The task revision tracks only the task row; message edits don't touch it, so trust it for a bounded time. */
+	revalidateAfter = 24 * time.Hour
 )
 
 var errRetryScheduled = errors.New("Hindsight ingestion failed; a retry is scheduled with backoff")
@@ -190,7 +193,7 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 		}
 		key := fmt.Sprintf("%s|%s|%t", exportFormat, task.Revision, task.Archived)
 		worked = true
-		if err := e.reconcileTask(ctx, r, key); err != nil {
+		if err := e.reconcileTask(ctx, r, key, task.Archived); err != nil {
 			failures = append(failures, fmt.Errorf("task %s: %w", task.ID, err))
 		}
 	}
@@ -198,7 +201,7 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 	return false, errors.Join(failures...)
 }
 
-func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string) error {
+func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string, archived bool) error {
 	if r.PendingHash != "" {
 		if r.OperationID == "" {
 			return errors.New("pending synchronization record has no operation identity")
@@ -226,6 +229,7 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string) er
 			r.Document = document{ID: r.Document.ID}
 			r.PendingHash, r.OperationID, r.Submitting = "", "", false
 			r.Failures, r.RetryAfter = 0, ""
+			r.VerifiedAt = time.Now().UTC().Format(time.RFC3339)
 			if err := e.save(r); err != nil {
 				return err
 			}
@@ -247,7 +251,8 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string) er
 		}
 	}
 	if key == r.SourceKey {
-		if r.CompletedHash != "" {
+		/* Live (reopened) tasks can gain messages without a row change, so only archived ones may skip the read. */
+		if verified, err := time.Parse(time.RFC3339, r.VerifiedAt); r.CompletedHash != "" && archived && err == nil && time.Since(verified) < revalidateAfter {
 			return nil
 		}
 		if retryAfter, err := time.Parse(time.RFC3339, r.RetryAfter); err == nil && time.Now().Before(retryAfter) {
@@ -271,6 +276,7 @@ func (e *engine) reconcileTask(ctx context.Context, r syncRecord, key string) er
 	hash := hex.EncodeToString(sum[:])
 	if hash == r.CompletedHash {
 		r.SourceKey = key
+		r.VerifiedAt = time.Now().UTC().Format(time.RFC3339)
 		return e.save(r)
 	}
 	doc.Metadata["source_hash"] = hash

@@ -36,8 +36,10 @@ its UI or creature-specific code: this plugin is backend-only.
 - A task has one stable document ID. Sanitized exports, hashes and operation UUIDs
   are saved privately before submission; the export is dropped locally once
   Hindsight completes it. Replays reuse the same UUID; corrections and reopening
-  replace the document after the preceding operation finishes. Unchanged tasks
-  are skipped by their Kandev revision without re-reading the transcript.
+  replace the document after the preceding operation finishes. Archived tasks
+  whose Kandev revision is unchanged skip the transcript read for up to 24 hours;
+  because message edits don't change the task revision, each task is fully
+  revalidated daily, and reopened (live) tasks on every scan.
 - Acceptance is not completion. A failed operation is retried as a replacement
   with backoff (15 minutes doubling to 24 hours), or immediately if the task
   changes. Cancellation requires operator recovery because stopping work is

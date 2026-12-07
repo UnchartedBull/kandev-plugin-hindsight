@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 )
 
 type testSource struct {
@@ -212,6 +213,42 @@ func TestUnchangedTaskSkipsTranscriptReads(t *testing.T) {
 	reconcile(t, eng)
 	if len(mem.calls) != 2 || mem.calls[1].Content != src.doc.Content {
 		t.Fatal("changed revision was not re-exported")
+	}
+}
+
+func TestConversationEditWithoutTaskRevisionIsRevalidated(t *testing.T) {
+	eng, src, mem := engineFixture(t)
+	reconcile(t, eng)
+	mem.statuses[mem.calls[0].OperationID] = "completed"
+	reconcile(t, eng)
+	src.doc.Content = "A message was edited; the task row did not change."
+	reconcile(t, eng)
+	if len(mem.calls) != 1 {
+		t.Fatal("recently verified archived task was re-read")
+	}
+	r, err := eng.load("workspace", "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.VerifiedAt = time.Now().Add(-revalidateAfter - time.Minute).UTC().Format(time.RFC3339)
+	if err := eng.save(r); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t, eng)
+	if len(mem.calls) != 2 || mem.calls[1].Content != src.doc.Content {
+		t.Fatal("conversation change hidden behind an unchanged task revision stayed stale")
+	}
+	mem.statuses[mem.calls[1].OperationID] = "completed"
+	reconcile(t, eng)
+	src.refs[0].Archived = false
+	src.doc.Content = "Reopened task."
+	reconcile(t, eng)
+	mem.statuses[mem.calls[2].OperationID] = "completed"
+	reconcile(t, eng)
+	src.doc.Content = "Reopened task gained a message without a row change."
+	reconcile(t, eng)
+	if len(mem.calls) != 4 || mem.calls[3].Content != src.doc.Content {
+		t.Fatal("live reopened task skipped transcript revalidation")
 	}
 }
 
