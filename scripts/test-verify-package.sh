@@ -137,6 +137,7 @@ tar -czPf "$archive" -C "$test_dir/valid" ../outside
 expect_failure 'parent traversal archive' 'unsafe or unexpected path' "$archive" full
 tar -czPf "$archive" "$test_dir/outside"
 expect_failure 'absolute archive path' 'unsafe or unexpected path' "$archive" full
-tar -czf "$archive" -C "$test_dir/valid" README.md README.md
+# Distinct inodes keep GNU tar from encoding the second member as a hardlink.
+tar -czf "$archive" -C "$test_dir/valid" README.md -C "$test_dir/quoted" README.md
 expect_failure 'duplicate archive member' 'archive contains duplicate entries' "$archive" full
 printf 'package verifier positive and negative checks passed\n'
