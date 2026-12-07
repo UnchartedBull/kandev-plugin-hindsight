@@ -38,3 +38,5 @@ dist/
 data/
 *.tar.gz
 config.local.json
+bin/
+.build/

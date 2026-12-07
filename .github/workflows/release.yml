@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: hindsight-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Verify package and create draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      KANDEV_TOOLING: ${{ github.workspace }}/kandev-tooling
+      TAG: ${{ github.ref_name }}
+    defaults:
+      run:
+        working-directory: plugin
+    steps:
+      - name: Check out release commit and main history
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          path: plugin
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require release commit on main and matching version
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "Release commit must be reachable from origin/main." >&2
+            exit 1
+          }
+          sh scripts/verify-release-version.sh "$TAG"
+
+      - name: Read pinned packaging tooling revision
+        id: tooling
+        run: |
+          set -euo pipefail
+          tooling_ref="$(cat .kandev-tooling-ref)"
+          [[ "$tooling_ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$tooling_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Check out backend packaging tooling
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: kdlbs/kandev
+          path: kandev-tooling
+          ref: ${{ steps.tooling.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            apps/backend
+            pluginsdk
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: plugin/go.mod
+          cache-dependency-path: plugin/go.sum
+
+      - name: Verify checks and release package
+        id: verify
+        run: |
+          set -euo pipefail
+          make sdk-check
+          make check-format
+          make vet
+          make test
+          make build
+          make package-host
+          make package
+          package_file="$(make -s package-file)"
+          sh scripts/verify-package.sh "$package_file" full
+          sh scripts/verify-release-version.sh "$TAG" "$package_file"
+          echo "package=$package_file" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft GitHub release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ env.TAG }}
+          draft: true
+          files: plugin/${{ steps.verify.outputs.package }}
+          fail_on_unmatched_files: true

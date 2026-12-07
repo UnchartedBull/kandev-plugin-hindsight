@@ -4,6 +4,20 @@ A backend plugin that imports archived Kandev task evidence into Hindsight and
 provides workspace-scoped, read-only recall to task agents. No custom UI or LLM
 wrapper; Hindsight owns extraction, consolidation, embeddings and reranking.
 
+## Repository layout
+
+```text
+server/             Go entrypoint, plugin implementation and backend tests
+scripts/            Package, tooling and release validation
+.github/workflows/  Separate CI, package-build and draft-release workflows
+manifest.yaml       Plugin identity, capabilities and configuration schema
+go.mod / go.sum     Pinned public SDK dependency
+.kandev-tooling-ref  Pinned official packaging-tool revision
+```
+
+The layout follows [Kandy](https://github.com/kdlbs/kandev-plugin-kandy), without
+its UI or creature-specific code: this plugin is backend-only.
+
 ## Integration
 
 - Startup, periodic scans and task-change events trigger reconciliation.
@@ -70,15 +84,33 @@ endpoint. Gemma is not required. This repository does not deploy those services.
 
 ```sh
 make fmt
-make check
+make sdk-check check-format vet test
 make build
+```
+
+`make build` writes `bin/kandev-plugin-hindsight`. `make check` remains a shorthand
+for SDK, formatting, vet and test checks.
+
+Packaging requires an explicit, clean Git checkout of Kandev at the revision in
+`.kandev-tooling-ref`, containing `apps/backend` and `pluginsdk`. Point
+`KANDEV_TOOLING` at the checkout root, not its backend directory:
+
+```sh
+export KANDEV_TOOLING=/path/to/kandev
+make package-host
 make package
 ```
 
-`make check` runs formatting checks, the SDK compatibility checker, `go vet`, and
-the plugin's race-enabled tests. `make package` fetches the pinned official Kandev
-packaging tooling when absent and produces
-`dist/kandev-plugin-hindsight-0.1.0.tar.gz` for Linux amd64 and macOS arm64.
+`make package-host` builds only the current supported platform; `make package`
+builds Linux amd64 and macOS arm64. Both use the official packager and validate
+the resulting `kandev-plugin-hindsight-0.1.0.tar.gz` in the repository root.
+`make package-file` prints the archive filename.
+
+CI and package builds run separately. The Build workflow uploads the full
+installable archive as an artifact. Pushing a matching `v*` tag whose commit is
+on `main` runs release validation and creates a **draft** GitHub release; no
+automatic version bump, commit or tag is created. Review before publishing.
+
 Install through Kandev's package installer only after review; building does not
 install the plugin or change running tasks/services.
 
