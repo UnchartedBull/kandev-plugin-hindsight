@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/kdlbs/kandev/pluginsdk"
+)
+
+func statusPlugin(t *testing.T) (*hindsightPlugin, *engine, *fakeSourceHost) {
+	t.Helper()
+	eng, _, _ := engineFixture(t)
+	src, _, host := sourceFixture(t)
+	src.bindings = eng.bindings
+	return &hindsightPlugin{engine: eng, client: &hindsightClient{}, source: src, wake: make(chan struct{}, 1)}, eng, host
+}
+
+func act(t *testing.T, p *hindsightPlugin, key, task, body string) (int, map[string]any) {
+	t.Helper()
+	resp, err := p.HandleAction(context.Background(), &pluginsdk.PluginActionRequest{ActionKey: key, Context: pluginsdk.VerifiedActionContext{WorkspaceID: "workspace", TaskID: task}, Body: []byte(body)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status == 0 {
+		resp.Status = http.StatusOK
+	}
+	return resp.Status, out
+}
+
+func TestWorkspaceStatusHidesTasksTheCallerCannotRead(t *testing.T) {
+	p, eng, host := statusPlugin(t)
+	if _, err := eng.ReconcileNext(context.Background(), "workspace"); err != nil {
+		t.Fatal(err)
+	}
+	eng.note("workspace", "task", errors.New("HTTP 422 from Hindsight"))
+	eng.note("workspace", "gone", errors.New("secret-free but private failure"))
+	eng.note("workspace", "retry", errRetryScheduled)
+
+	status, out := act(t, p, "status.workspace", "", "")
+	counts := out["counts"].(map[string]any)
+	if status != 200 || out["bank"] != "bank" || counts["exported"].(float64)+counts["processing"].(float64) != 1 || counts["attention"] != 2.0 {
+		t.Fatalf("status = %d %v", status, out)
+	}
+	problems := out["problems"].([]any)
+	if len(problems) != 1 || problems[0].(map[string]any)["title"] != "Original" || out["hidden"] != 1.0 {
+		t.Fatalf("problem list leaked or lost a task: %v", out)
+	}
+	if strings.Contains(fmt.Sprint(out), "private failure") {
+		t.Fatal("unreadable task's error was exposed")
+	}
+
+	host.deny = true
+	_, out = act(t, p, "status.workspace", "", "")
+	if len(out["problems"].([]any)) != 0 || out["hidden"] != 2.0 {
+		t.Fatalf("caller without conversation grants saw tasks: %v", out)
+	}
+
+	eng.finishScan("workspace", []taskRef{{ID: "task"}})
+	if _, problems, _, _ := eng.counts("workspace"); len(problems) != 1 {
+		t.Fatalf("deleted task's problem survived a full scan: %v", problems)
+	}
+}
+
+func TestTaskStatusChecksAccessAndFiltersRelatedMemories(t *testing.T) {
+	p, _, host := statusPlugin(t)
+	recalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recalls++
+		var body recallRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Query != "Original\nRelevant task" {
+			t.Errorf("recall query %q, %v", body.Query, err)
+		}
+		fact := func(task string) string {
+			return fmt.Sprintf(`{"text":"fact from %s","metadata":{"instance_id":"instance","workspace_id":"workspace","task_id":%q}}`, task, task)
+		}
+		fmt.Fprintf(w, `{"results":[%s,%s,%s]}`, fact("task"), fact("gone"), `{"text":"foreign","metadata":{"instance_id":"other","workspace_id":"workspace","task_id":"task"}}`)
+	}))
+	defer server.Close()
+	p.client = testHindsightClient(t, server)
+
+	status, out := act(t, p, "status.task", "task", "")
+	if status != 200 || out["task"].(map[string]any)["state"] == nil || recalls != 0 {
+		t.Fatalf("plain status = %d %v (recalls %d)", status, out, recalls)
+	}
+	_, out = act(t, p, "status.task", "task", `{"related":true}`)
+	if memories := out["memories"].([]any); len(memories) != 0 || out["withheld"] != 2.0 || recalls != 1 {
+		t.Fatalf("related memories leaked the current task, a deleted task or another instance: %v", out)
+	}
+	if _, out := act(t, p, "status.task", "gone", `{"related":true}`); out["bound"] != false || recalls != 1 {
+		t.Fatalf("unreadable task answered: %v", out)
+	}
+	host.deny = true
+	if status, _ := act(t, p, "status.task", "task", `{"related":true}`); status != http.StatusForbidden || recalls != 1 {
+		t.Fatalf("caller without conversation grants got memories: %d", status)
+	}
+}
+
+func TestRecallChecksGrantsBeforeQueryingHindsight(t *testing.T) {
+	p, _, host := statusPlugin(t)
+	recalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { recalls++; fmt.Fprint(w, `{"results":[]}`) }))
+	defer server.Close()
+	p.client = testHindsightClient(t, server)
+	host.deny = true
+	req := &pluginsdk.AgentToolRequest{Name: "recall", Context: pluginsdk.AgentToolContext{WorkspaceID: "workspace", Surface: "kanban-task"}, Arguments: map[string]any{"query": "why"}}
+	if _, err := p.InvokeAgentTool(context.Background(), req); err == nil || recalls != 0 {
+		t.Fatalf("recall without grants reached Hindsight: %v, %d", err, recalls)
+	}
+}

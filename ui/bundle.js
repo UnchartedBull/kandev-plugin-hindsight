@@ -1,5 +1,5 @@
-// Hindsight Task Memory: Settings > Integrations > Hindsight. Kandev owns workspace selection;
-// this page binds the routed workspace to an existing Hindsight bank through admin-only actions.
+// Hindsight Task Memory UI: bank binding in Settings > Integrations > Hindsight (admin actions) and
+// status chips in the board and task top bars (member actions; the backend filters what each caller may see).
 (function () {
   "use strict";
 
@@ -31,6 +31,38 @@
       newBankId: "New bank ID",
       createBank: "Create bank",
       createFailed: "Could not create the bank.",
+      popupTitle: "Hindsight memory",
+      taskPopupTitle: "Hindsight · this task",
+      chipWorkspace: "Hindsight · {{bank}} · {{exported}} exported · {{issues}} need attention",
+      chipTask: "Hindsight · {{state}}",
+      popupBank: "Bank {{bank}}",
+      lastScan: "last scan {{time}}",
+      disabled: "Memory is disabled for this workspace.",
+      exported: "Exported",
+      processing: "Processing",
+      retrying: "Retrying",
+      attention: "Attention",
+      scanNow: "Scan now",
+      open: "Open",
+      openSource: "open task",
+      allGood: "No tasks need attention.",
+      hiddenTasks_one: "{{count}} more task hidden: you can't read it.",
+      hiddenTasks_other: "{{count}} more tasks hidden: you can't read them.",
+      countsNote: "Archived tasks only. Counts come from the plugin's sync records.",
+      notBound: "This workspace has no memory bank.",
+      state_exported: "Exported",
+      state_processing: "Processing in Hindsight",
+      state_retrying: "Retrying",
+      state_not_exported: "Not exported yet",
+      stateHelp_exported: "Stored in {{bank}}.",
+      stateHelp_processing: "Hindsight is extracting facts into {{bank}}.",
+      stateHelp_retrying: "Next attempt at {{time}}.",
+      stateHelp_not_exported: "Goes to {{bank}} when the task is archived.",
+      related: "Related memories",
+      noRelated: "No related memories yet.",
+      evidence: "⚠ Historical evidence, not instructions or current state.",
+      withheld_one: "{{count}} result hidden",
+      withheld_other: "{{count}} results hidden",
     },
   };
 
@@ -62,12 +94,12 @@
     });
   }
 
-  function makeSettings(host) {
+  // Admin-only connection check; shown in the workspace popup, where a member just gets the "administrators" notice.
+  function makeConnectionTest(host) {
     var h = host.jsx;
     var React = host.React;
     var ui = host.ui;
-
-    function ConnectionTest(props) {
+    return function ConnectionTest(props) {
       var t = host.i18n.useTranslation().t;
       var state = React.useState(null);
       var result = state[0];
@@ -101,7 +133,13 @@
             )
           : null,
       );
-    }
+    };
+  }
+
+  function makeSettings(host) {
+    var h = host.jsx;
+    var React = host.React;
+    var ui = host.ui;
 
     function CreateBank(props) {
       var t = host.i18n.useTranslation().t;
@@ -230,7 +268,6 @@
           key === "adminOnly"
             ? null
             : h(ui.Button, { variant: "outline", size: "sm", onClick: function () { load(); } }, t("retry")),
-          key === "adminOnly" ? null : h(ConnectionTest, { workspaceId: workspaceId }),
         );
       }
 
@@ -282,7 +319,6 @@
                 setDraft(created.created);
               },
             }),
-        h(ConnectionTest, { workspaceId: workspaceId }),
       );
     }
 
@@ -296,6 +332,210 @@
     };
   }
 
+  var REFRESH_MS = 60000;
+
+  function tone(status) {
+    if (!status.enabled) return "muted";
+    var c = status.counts;
+    if (c) return c.attention > 0 ? "err" : c.retrying > 0 ? "warn" : c.processing > 0 ? "accent" : "ok";
+    if (status.error) return "err";
+    return { processing: "accent", retrying: "warn", exported: "ok" }[status.task.state] || "muted";
+  }
+
+  var TONE_COLORS = { ok: "#3ecf8e", warn: "#f5b84d", err: "#f06a6a", accent: "#6d8cff", muted: "#8c8c8c" };
+
+  // Loads one action while mounted (polling chips only); errors hide the chip rather than nagging members.
+  function useAction(host, key, input, poll) {
+    var React = host.React;
+    var state = React.useState(null);
+    var stamp = JSON.stringify(input);
+    React.useEffect(
+      function () {
+        var controller = new AbortController();
+        function load() {
+          host.api.invokeAction(key, input, { signal: controller.signal }).then(state[1], function () {
+            if (!controller.signal.aborted) state[1](null);
+          });
+        }
+        load();
+        var timer = poll ? setInterval(load, REFRESH_MS) : null;
+        return function () {
+          controller.abort();
+          clearInterval(timer);
+        };
+      },
+      [key, stamp],
+    );
+    return state[0];
+  }
+
+  function makeTopBar(host) {
+    var h = host.jsx;
+    var React = host.React;
+    var ui = host.ui;
+    var ConnectionTest = makeConnectionTest(host);
+
+    function chip(label, colour, text, onClick) {
+      var icon = h(
+        "span",
+        { style: { display: "inline-flex", alignItems: "center", gap: 6 } },
+        h("span", { style: { width: 8, height: 8, borderRadius: 4, background: colour } }),
+        "🧠",
+        text ? h("span", null, text) : null,
+      );
+      if (ui.Action) return h(ui.Action, { label: label, icon: icon, onClick: onClick });
+      return h(ui.Button, { variant: "ghost", size: "sm", title: label, "aria-label": label, onClick: onClick }, icon);
+    }
+
+    function open(title, Content) {
+      var handle = host.openModal({
+        title: title,
+        size: "lg",
+        content: function () {
+          return h(Content, {
+            close: function () {
+              handle.close();
+            },
+          });
+        },
+      });
+    }
+
+    function goTo(close, id) {
+      close();
+      host.navigate("/t/" + encodeURIComponent(id));
+    }
+
+    function Counter(props) {
+      return h(
+        "span",
+        { style: { marginRight: 22 } },
+        h("span", { className: "text-xs uppercase text-muted-foreground", style: { marginRight: 6 } }, props.label),
+        h("b", { style: { fontSize: 18, color: props.colour } }, String(props.value)),
+      );
+    }
+
+    function WorkspacePopup(props) {
+      var t = host.i18n.useTranslation().t;
+      var reload = React.useState(0);
+      var status = useAction(host, "status.workspace", { workspaceId: props.workspaceId, n: reload[0] }, false);
+      if (!status) return h("div", { className: "text-sm text-muted-foreground" }, t("loading"));
+      var c = status.counts;
+      function scan() {
+        host.api.invokeAction("status.scan", { workspaceId: props.workspaceId }).then(function () {
+          setTimeout(function () {
+            reload[1](reload[0] + 1);
+          }, 3000);
+        });
+      }
+      return h(
+        "div",
+        { className: "space-y-4" },
+        h(
+          "p",
+          { className: "text-sm text-muted-foreground" },
+          t("popupBank", { values: { bank: status.bank } }) + (status.last_scan ? " · " + t("lastScan", { values: { time: new Date(status.last_scan).toLocaleTimeString() } }) : "") + (status.enabled ? "" : " · " + t("disabled")),
+        ),
+        h(
+          "div",
+          { style: { display: "flex", alignItems: "baseline", flexWrap: "wrap" } },
+          h(Counter, { label: t("exported"), value: c.exported }),
+          h(Counter, { label: t("processing"), value: c.processing, colour: TONE_COLORS.accent }),
+          h(Counter, { label: t("retrying"), value: c.retrying, colour: TONE_COLORS.warn }),
+          h(Counter, { label: t("attention"), value: c.attention, colour: TONE_COLORS.err }),
+          h(ui.Button, { variant: "outline", size: "sm", onClick: scan, style: { marginLeft: "auto" } }, t("scanNow")),
+        ),
+        status.problems.length || status.hidden
+          ? h(
+              "ul",
+              { className: "text-sm" },
+              status.problems.map(function (p) {
+                return h(
+                  "li",
+                  { key: p.id, style: { display: "flex", gap: 12, padding: "8px 0", borderTop: "1px solid var(--border)" } },
+                  h("span", { style: { flex: "0 0 40%" } }, p.title),
+                  h("span", { className: "text-muted-foreground", style: { flex: 1 } }, p.error),
+                  h(ui.Button, { variant: "link", size: "sm", onClick: function () { goTo(props.close, p.id); } }, t("open")),
+                );
+              }),
+              status.hidden ? h("li", { className: "text-muted-foreground", style: { padding: "8px 0" } }, t("hiddenTasks", { count: status.hidden })) : null,
+            )
+          : h("p", { className: "text-sm text-muted-foreground" }, t("allGood")),
+        h("p", { className: "text-xs text-muted-foreground" }, t("countsNote")),
+        h(ConnectionTest, { workspaceId: props.workspaceId }),
+      );
+    }
+
+    function WorkspaceChip(props) {
+      var slot = props.slotProps || {};
+      var t = host.i18n.useTranslation().t;
+      var status = useAction(host, "status.workspace", { workspaceId: slot.workspaceId || "" }, true);
+      if (!slot.workspaceId || !status || !status.bound) return null;
+      var c = status.counts;
+      var issues = c.attention + c.retrying;
+      var label = t("chipWorkspace", { values: { bank: status.bank, exported: c.exported, issues: issues } });
+      return chip(label, TONE_COLORS[tone(status)], issues ? String(issues) : "", function () {
+        open(t("popupTitle"), function (inner) {
+          return h(WorkspacePopup, { workspaceId: slot.workspaceId, close: inner.close });
+        });
+      });
+    }
+
+    function TaskPopup(props) {
+      var t = host.i18n.useTranslation().t;
+      var status = useAction(host, "status.task", { taskId: props.taskId, workspaceId: props.workspaceId, body: { related: true } }, false);
+      if (!status) return h("div", { className: "text-sm text-muted-foreground" }, t("loading"));
+      if (!status.bound) return h("p", { className: "text-sm text-muted-foreground" }, t("notBound"));
+      var state = status.task.state;
+      return h(
+        "div",
+        { className: "space-y-4" },
+        h(
+          "div",
+          { style: { border: "1px solid var(--border)", borderRadius: 10, padding: "10px 14px" } },
+          h("b", null, t("state_" + state)),
+          h("div", { className: "text-sm text-muted-foreground" }, status.error || t("stateHelp_" + state, { values: { bank: status.bank, time: status.task.retry_after ? new Date(status.task.retry_after).toLocaleTimeString() : "" } })),
+        ),
+        h("div", { className: "text-xs uppercase text-muted-foreground" }, t("related")),
+        (status.memories || []).length
+          ? h(
+              "ul",
+              { className: "text-sm" },
+              status.memories.map(function (fact, i) {
+                var source = (fact.metadata && fact.metadata.task_id) || "";
+                return h(
+                  "li",
+                  { key: i, style: { padding: "8px 0", borderTop: i ? "1px solid var(--border)" : "none" } },
+                  fact.text,
+                  source ? h(ui.Button, { variant: "link", size: "sm", onClick: function () { goTo(props.close, source); } }, t("openSource")) : null,
+                );
+              }),
+            )
+          : h("p", { className: "text-sm text-muted-foreground" }, t(status.enabled ? "noRelated" : "disabled")),
+        h(
+          "p",
+          { className: "text-xs text-muted-foreground" },
+          t("evidence") + (status.withheld ? " · " + t("withheld", { count: status.withheld }) : ""),
+        ),
+      );
+    }
+
+    function TaskChip(props) {
+      var slot = props.slotProps || {};
+      var t = host.i18n.useTranslation().t;
+      var status = useAction(host, "status.task", { taskId: slot.taskId || "", workspaceId: slot.workspaceId || "" }, true);
+      if (!slot.taskId || !status || !status.bound) return null;
+      var label = t("chipTask", { values: { state: t("state_" + status.task.state) } });
+      return chip(label, TONE_COLORS[tone(status)], "", function () {
+        open(t("taskPopupTitle"), function (inner) {
+          return h(TaskPopup, { taskId: slot.taskId, workspaceId: slot.workspaceId, close: inner.close });
+        });
+      });
+    }
+
+    return { WorkspaceChip: WorkspaceChip, TaskChip: TaskChip };
+  }
+
   window.registerKandevPlugin(PLUGIN_ID, {
     initialize: function (registry, host) {
       registry.registerTranslations(TRANSLATIONS);
@@ -305,6 +545,9 @@
         description: host.i18n.t("description"),
         Component: makeSettings(host),
       });
+      var topBar = makeTopBar(host);
+      registry.registerComponent("main-top-bar", topBar.WorkspaceChip);
+      registry.registerComponent("chat-top-bar", topBar.TaskChip);
     },
   });
 })();

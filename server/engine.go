@@ -55,6 +55,10 @@ type engine struct {
 	lock     *os.File
 	bindings *bindingStore
 	claimed  map[string]bool
+	/* Separate from mu so status reads never wait behind a 15 s batch. */
+	statusMu sync.Mutex
+	problems map[string]map[string]string
+	scanned  map[string]time.Time
 }
 
 func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) {
@@ -181,6 +185,7 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 		r, err := e.load(workspace, task.ID)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("task %s: %w", task.ID, err))
+			e.note(workspace, task.ID, err)
 			continue
 		}
 		if !task.Archived && r.Document.ID == "" {
@@ -188,11 +193,14 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 		}
 		key := fmt.Sprintf("%s|%s|%t", exportFormat, task.Revision, task.Archived)
 		worked = true
-		if err := e.reconcileTask(ctx, r, key, task.Archived); err != nil {
+		err = e.reconcileTask(ctx, r, key, task.Archived)
+		if err != nil {
 			failures = append(failures, fmt.Errorf("task %s: %w", task.ID, err))
 		}
+		e.note(workspace, task.ID, err)
 	}
 	e.cursors[workspace] = ""
+	e.finishScan(workspace, tasks)
 	return false, errors.Join(failures...)
 }
 
