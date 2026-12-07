@@ -32,3 +32,9 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+.work/
+dist/
+data/
+*.tar.gz
+config.local.json
