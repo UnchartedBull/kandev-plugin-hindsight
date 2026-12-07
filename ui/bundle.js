@@ -269,6 +269,7 @@
         }),
         h("p", { className: "text-sm text-muted-foreground" }, t(locked ? "locked" : "bankHelp")),
         settings.truncated ? h("p", { className: "text-sm text-muted-foreground" }, t("truncated")) : null,
+        settings.unavailable ? h(ui.Alert, { variant: "destructive" }, t("unavailable")) : null,
         view.saveError
           ? h(ui.Alert, { variant: "destructive" }, saveKey ? t(saveKey) : (view.saveError.message || t("saveFailed")))
           : null,

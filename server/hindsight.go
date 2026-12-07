@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -227,6 +228,28 @@ func (c *hindsightClient) Banks(ctx context.Context, q string) (banks []bankInfo
 		return nil, false, err
 	}
 	return response.Banks, response.Total > len(response.Banks), nil
+}
+
+/* BankExists pages through every match for id; q also matches names, so the first page alone proves nothing. */
+func (c *hindsightClient) BankExists(ctx context.Context, id string) (bool, error) {
+	for offset := 0; ; {
+		var response struct {
+			Banks []bankInfo `json:"banks"`
+			Total int        `json:"total"`
+		}
+		query := url.Values{"q": {id}, "limit": {"1000"}, "offset": {strconv.Itoa(offset)}}
+		endpoint := strings.TrimRight(c.base.String(), "/") + "/v1/default/banks?" + query.Encode()
+		if err := c.request(ctx, http.MethodGet, endpoint, nil, &response); err != nil {
+			return false, err
+		}
+		if containsBank(response.Banks, id) {
+			return true, nil
+		}
+		offset += len(response.Banks)
+		if len(response.Banks) == 0 || offset >= response.Total {
+			return false, nil
+		}
+	}
 }
 
 /* CreateBank creates or, if the ID already exists, resets a bank to defaults; callers check existence first. */

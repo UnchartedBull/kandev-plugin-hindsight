@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kdlbs/kandev/pluginsdk"
@@ -217,5 +218,86 @@ func TestBindingsFileRejectsTampering(t *testing.T) {
 	}
 	if _, err := openBindings(dir, nil); err == nil {
 		t.Fatal("bindings file with a shared bank was accepted")
+	}
+}
+
+/* pagedBankServer has 1,000 decoys matching "dev" before the exact "dev" bank on the second page. */
+func pagedBankServer(t *testing.T, puts *[]string) *hindsightClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			*puts = append(*puts, r.URL.EscapedPath())
+			fmt.Fprint(w, `{}`)
+			return
+		}
+		if r.URL.Query().Get("q") == "" {
+			fmt.Fprint(w, `{"banks":[],"total":1001,"limit":1000,"offset":0}`)
+			return
+		}
+		var banks []string
+		if r.URL.Query().Get("offset") == "0" {
+			for i := range 1000 {
+				banks = append(banks, fmt.Sprintf(`{"bank_id":"dev-%04d"}`, i))
+			}
+		} else {
+			banks = []string{`{"bank_id":"dev"}`}
+		}
+		fmt.Fprintf(w, `{"banks":[%s],"total":1001,"limit":1000,"offset":%s}`, strings.Join(banks, ","), r.URL.Query().Get("offset"))
+	}))
+	t.Cleanup(server.Close)
+	return testHindsightClient(t, server)
+}
+
+func TestBankLookupSeesPastTheFirstPage(t *testing.T) {
+	eng, _, _ := engineFixture(t)
+	var puts []string
+	p := &hindsightPlugin{engine: eng, client: pagedBankServer(t, &puts), wake: make(chan struct{}, 1)}
+	if status, _ := invoke(t, p, "banks.create", `{"bank":"dev"}`); status != http.StatusConflict || len(puts) != 0 {
+		t.Fatalf("existing bank past the first page was reset: %d %v", status, puts)
+	}
+	if status, out := invoke(t, p, "banks.set", `{"bank":"dev","enabled":true}`); status != http.StatusConflict || !strings.Contains(out["error"].(string), "already exported") {
+		t.Fatalf("bank past the first page was not found: %d %v", status, out)
+	}
+}
+
+func TestDisableWorksWhileHindsightIsDown(t *testing.T) {
+	eng, _, _ := engineFixture(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	defer server.Close()
+	p := &hindsightPlugin{engine: eng, client: testHindsightClient(t, server), wake: make(chan struct{}, 1)}
+	status, out := invoke(t, p, "banks.set", `{"bank":"bank","enabled":false}`)
+	if bound, _ := out["binding"].(map[string]any); status != http.StatusOK || bound["enabled"] != false || out["unavailable"] != true {
+		t.Fatalf("disable during outage = %d %v", status, out)
+	}
+	if eng.bindings.enabledBank("workspace") != "" {
+		t.Fatal("workspace still enabled")
+	}
+	if status, out := invoke(t, p, "banks.get", ""); status != http.StatusOK || out["binding"] == nil {
+		t.Fatalf("binding hidden during outage: %d %v", status, out)
+	}
+	if status, _ := invoke(t, p, "banks.set", `{"bank":"elsewhere","enabled":true}`); status != http.StatusBadGateway {
+		t.Fatalf("new bank accepted without a lookup: %d", status)
+	}
+}
+
+func TestDisableDuringFetchStopsExportAndClaim(t *testing.T) {
+	eng, src, mem := engineFixture(t)
+	if err := eng.bindings.set("fresh", "fresh-bank", true); err != nil {
+		t.Fatal(err)
+	}
+	src.doc.Metadata["workspace_id"] = "fresh"
+	src.onDocument = func() {
+		if err := eng.bindings.set("fresh", "fresh-bank", false); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := eng.ReconcileNext(context.Background(), "fresh"); err == nil {
+		t.Fatal("disabled workspace reported a clean export")
+	}
+	if len(mem.calls) != 0 {
+		t.Fatalf("disabled workspace was sent to Hindsight: %d calls", len(mem.calls))
+	}
+	if got, _ := eng.bindings.get("fresh"); got.Exported {
+		t.Fatal("disabled workspace was claimed as exported")
 	}
 }

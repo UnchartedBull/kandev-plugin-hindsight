@@ -104,12 +104,12 @@ func (s *bindingStore) set(workspace, bank string, enabled bool) error {
 
 /* claim makes the binding sticky, refusing if it moved since the engine read it. */
 func (s *bindingStore) claim(workspace, bank string) error {
-	if b, ok := s.get(workspace); ok && b.Exported && b.Bank == bank {
+	if b, ok := s.get(workspace); ok && b.Exported && b.Enabled && b.Bank == bank {
 		return nil
 	}
 	return s.update(func(m map[string]binding, _ bool) error {
 		b, ok := m[workspace]
-		if !ok || b.Bank != bank {
+		if !ok || b.Bank != bank || !b.Enabled {
 			return errBindingMoved
 		}
 		b.Exported = true

@@ -19,10 +19,11 @@ type bankOption struct {
 }
 
 type bankSettings struct {
-	Binding   *binding     `json:"binding"`
-	Banks     []bankOption `json:"banks"`
-	Truncated bool         `json:"truncated"`
-	Created   string       `json:"created,omitempty"`
+	Binding     *binding     `json:"binding"`
+	Banks       []bankOption `json:"banks"`
+	Truncated   bool         `json:"truncated"`
+	Unavailable bool         `json:"unavailable"`
+	Created     string       `json:"created,omitempty"`
 }
 
 /* HandleAction serves the admin-only Integrations page; Kandev verifies the workspace and administrator role. */
@@ -54,13 +55,16 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !identityPattern.MatchString(input.Bank) {
 			return actionError(http.StatusBadRequest, "choose a bank"), nil
 		}
-		/* Look the bank up before taking the bindings lock so a slow Hindsight never holds it. */
-		matches, _, err := client.Banks(ctx, input.Bank)
-		if err != nil {
-			return actionError(http.StatusBadGateway, "Hindsight bank lookup failed"), nil
-		}
-		if !containsBank(matches, input.Bank) {
-			return actionError(http.StatusUnprocessableEntity, "that bank does not exist in Hindsight"), nil
+		/* Rebinding the current bank (e.g. disabling) needs no Hindsight round-trip, so it works while Hindsight is down. */
+		if current, ok := eng.bindings.get(workspace); !ok || current.Bank != input.Bank {
+			/* Look the bank up before taking the bindings lock so a slow Hindsight never holds it. */
+			exists, err := client.BankExists(ctx, input.Bank)
+			if err != nil {
+				return actionError(http.StatusBadGateway, "Hindsight bank lookup failed"), nil
+			}
+			if !exists {
+				return actionError(http.StatusUnprocessableEntity, "that bank does not exist in Hindsight"), nil
+			}
 		}
 		switch err := eng.bindings.set(workspace, input.Bank, input.Enabled); {
 		case errors.Is(err, errBindingLocked), errors.Is(err, errBankInUse):
@@ -82,11 +86,11 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !identityPattern.MatchString(input.Bank) {
 			return actionError(http.StatusBadRequest, "bank IDs use letters, digits, dot, dash and underscore (up to 128)"), nil
 		}
-		matches, _, err := client.Banks(ctx, input.Bank)
+		exists, err := client.BankExists(ctx, input.Bank)
 		if err != nil {
 			return actionError(http.StatusBadGateway, "Hindsight bank lookup failed"), nil
 		}
-		if containsBank(matches, input.Bank) {
+		if exists {
 			return actionError(http.StatusConflict, "that bank already exists; choose it from the list"), nil
 		}
 		/* ponytail: check-then-PUT; Hindsight has no create-only call, so a bank created in between would get default settings. Fine for one admin. */
@@ -99,14 +103,13 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 }
 
 func (p *hindsightPlugin) bankSettings(ctx context.Context, eng *engine, client *hindsightClient, workspace, created string) (*pluginsdk.PluginActionResponse, error) {
-	banks, truncated, err := client.Banks(ctx, "")
-	if err != nil {
-		return actionError(http.StatusBadGateway, "Hindsight bank list unavailable"), nil
-	}
-	settings := bankSettings{Banks: make([]bankOption, 0, len(banks)), Truncated: truncated, Created: created}
+	settings := bankSettings{Banks: []bankOption{}, Created: created}
 	if b, ok := eng.bindings.get(workspace); ok {
 		settings.Binding = &b
 	}
+	/* The local binding stays visible (and switchable) when Hindsight is unreachable. */
+	banks, truncated, err := client.Banks(ctx, "")
+	settings.Truncated, settings.Unavailable = truncated, err != nil
 	for _, bank := range banks {
 		label := bank.ID
 		if bank.Alias != "" {

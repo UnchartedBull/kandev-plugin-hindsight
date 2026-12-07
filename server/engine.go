@@ -173,6 +173,10 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 		if worked && (ctx.Err() != nil || time.Now().After(deadline)) {
 			return true, errors.Join(failures...)
 		}
+		/* An admin may disable the workspace mid-batch; stop before reading or sending more of its tasks. */
+		if e.bindings.enabledBank(workspace) == "" {
+			return false, errors.Join(append(failures, errors.New("workspace was disabled during reconciliation"))...)
+		}
 		e.cursors[workspace] = task.ID
 		r, err := e.load(workspace, task.ID)
 		if err != nil {
@@ -301,6 +305,10 @@ func (e *engine) submitOrBackoff(ctx context.Context, r *syncRecord) error {
 }
 
 func (e *engine) submit(ctx context.Context, r *syncRecord) error {
+	/* Re-checked at the last moment: a slow source read can outlive a disable. */
+	if e.bindings.enabledBank(r.Workspace) != r.Bank {
+		return errors.New("workspace is disabled or rebound; not sending to Hindsight")
+	}
 	doc := r.Document
 	doc.OperationID = r.OperationID
 	opID, err := e.memory.Retain(ctx, r.Bank, doc)
