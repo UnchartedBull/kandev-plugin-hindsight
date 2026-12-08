@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -155,13 +156,68 @@ func TestProblemListPagesPastTheCheckBudget(t *testing.T) {
 	}
 	eng.note("workspace", "task", errors.New("readable failure"))
 	_, out := act(t, p, "status.workspace", "", "")
-	if out["hidden"] != 50.0 || out["more"] != 11.0 || len(out["problems"].([]any)) != 0 || out["next"] != "a49" {
+	if out["hidden"] != 50.0 || out["more"] != 11.0 || len(out["problems"].([]any)) != 0 || out["next"] != 50.0 {
 		t.Fatalf("first page: hidden=%v more=%v next=%v", out["hidden"], out["more"], out["next"])
 	}
-	_, out = act(t, p, "status.workspace", "", `{"after":"a49"}`)
+	if strings.Contains(fmt.Sprint(out), "a49") {
+		t.Fatal("cursor disclosed an unreadable task ID")
+	}
+	_, out = act(t, p, "status.workspace", "", `{"offset":50}`)
 	problems := out["problems"].([]any)
-	if len(problems) != 1 || problems[0].(map[string]any)["title"] != "Original" || out["hidden"] != 10.0 || out["more"] != 0.0 || out["next"] != "" {
+	if len(problems) != 1 || problems[0].(map[string]any)["title"] != "Original" || out["hidden"] != 10.0 || out["more"] != 0.0 || out["next"] != 0.0 {
 		t.Fatalf("readable failure past the budget unreachable: %v", out)
+	}
+}
+
+func TestCursorIsIgnoredWithoutConversationGrants(t *testing.T) {
+	p, eng, host := statusPlugin(t)
+	for i := range 5 {
+		eng.note("workspace", fmt.Sprintf("a%02d", i), errors.New("failure"))
+	}
+	host.deny = true
+	for _, body := range []string{"", `{"offset":3}`, `{"offset":-7}`, `{"offset":99}`} {
+		if _, out := act(t, p, "status.workspace", "", body); out["hidden"] != 5.0 || out["next"] != 0.0 || out["more"] != 0.0 {
+			t.Fatalf("cursor %q changed what a caller without grants learns: %v", body, out)
+		}
+	}
+}
+
+func TestDisabledWorkspaceWebhook403IsNotAPATFailure(t *testing.T) {
+	_, eng, _ := statusPlugin(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := eng.bindings.set("workspace", "bank", false); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	cfg := eng.cfg
+	cfg.KandevURL = server.URL
+	_ = scheduleReconciliation(context.Background(), cfg, []string{"workspace"}, eng.noteScanIfEnabled)
+	if msg := eng.scanError("workspace"); msg != "" {
+		t.Fatalf("disabling mid-pass recorded %q", msg)
+	}
+}
+
+func TestCancelledScanRecordsNoError(t *testing.T) {
+	_, eng, _ := statusPlugin(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		/* Bounded so server.Close never waits on a disconnect the server hasn't noticed yet. */
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer server.Close()
+	cfg := eng.cfg
+	cfg.KandevURL = server.URL
+	if err := scheduleReconciliation(ctx, cfg, []string{"workspace"}, eng.noteScanIfEnabled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation became %v", err)
+	}
+	if msg := eng.scanError("workspace"); msg != "" {
+		t.Fatalf("cancelled scan recorded %q", msg)
 	}
 }
 

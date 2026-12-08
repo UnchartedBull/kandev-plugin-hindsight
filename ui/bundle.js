@@ -475,10 +475,19 @@
 
     function WorkspacePopup(props) {
       var t = host.i18n.useTranslation().t;
-      var page = React.useState("");
+      var page = React.useState(0);
       var input = { workspaceId: props.workspaceId };
-      if (page[0]) input.body = { after: page[0] };
+      if (page[0]) input.body = { offset: page[0] };
       var result = useAction(host, "status.workspace", input, POPUP_REFRESH_MS);
+      var data = result.data;
+      /* A later page that empties while open (its problems resolved) falls back to the first page. */
+      var emptyLater = !!(page[0] && data && data.bound && !data.problems.length && !data.hidden && !data.more);
+      React.useEffect(
+        function () {
+          if (emptyLater) page[1](0);
+        },
+        [emptyLater],
+      );
       var guard = popupGuard(t, result);
       if (guard) return guard;
       var status = result.data;
@@ -519,12 +528,14 @@
               status.hidden ? h("li", { key: "hidden", className: "text-muted-foreground", style: { padding: "8px 0" } }, t("hiddenTasks", { count: status.hidden })) : null,
               status.more ? h("li", { key: "more", className: "text-muted-foreground", style: { padding: "8px 0" } }, t("moreTasks", { count: status.more })) : null,
             )
-          : h("p", { className: "text-sm text-muted-foreground" }, t("allGood")),
+          : c.attention
+            ? null
+            : h("p", { className: "text-sm text-muted-foreground" }, t("allGood")),
         status.next || page[0]
           ? h(
               "div",
               { style: { display: "flex", gap: 8 } },
-              page[0] ? h(ui.Button, { variant: "outline", size: "sm", onClick: function () { page[1](""); } }, t("firstPage")) : null,
+              page[0] ? h(ui.Button, { variant: "outline", size: "sm", onClick: function () { page[1](0); } }, t("firstPage")) : null,
               status.next ? h(ui.Button, { variant: "outline", size: "sm", onClick: function () { page[1](status.next); } }, t("nextPage")) : null,
             )
           : null,

@@ -384,13 +384,15 @@ test("host Action gets the count as badge and health as tone, not a composite ic
   assert.equal(chip.props.badge, "!");
 });
 
-test("workspace popup pages to problems past the first budget", async () => {
+test("workspace popup pages by offset and falls back when a later page empties", async () => {
   const rt = runtime();
-  const page = (after) => ({
-    bound: true, bank: "a-bank", enabled: true, counts: { exported: 0, processing: 0, retrying: 0, attention: 61 },
-    problems: after ? [{ id: "task", title: "Readable later", error: "boom" }] : [], hidden: after ? 10 : 50, more: after ? 0 : 11, next: after ? "" : "a49",
+  let resolved = false;
+  const page = (offset) => ({
+    bound: true, bank: "a-bank", enabled: true, counts: { exported: 0, processing: 0, retrying: 0, attention: resolved ? 60 : 61 },
+    problems: offset && !resolved ? [{ id: "task", title: "Readable later", error: "boom" }] : [],
+    hidden: offset ? (resolved ? 0 : 10) : 50, more: offset ? 0 : 11, next: offset ? 0 : 50,
   });
-  const { calls, modals, components } = topBarHost(rt, (key, input) => page(input.body && input.body.after));
+  const { calls, modals, components, timers } = topBarHost(rt, (key, input) => page(input.body && input.body.offset));
   const Chip = components["main-top-bar"];
   rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
   await tick();
@@ -408,7 +410,17 @@ test("workspace popup pages to problems past the first budget", async () => {
   buttons.find((b) => b.children[0] === "nextPage").props.onClick();
   popup();
   await tick();
-  assert.deepEqual(plain(calls.at(-1)), ["status.workspace", { workspaceId: "ws-a", body: { after: "a49" } }]);
-  const tree = popup();
+  assert.deepEqual(plain(calls.at(-1)), ["status.workspace", { workspaceId: "ws-a", body: { offset: 50 } }]);
+  let tree = popup();
   assert.equal(find(tree, "span").children[0], "Readable later");
+
+  // The last problem on page two resolves while the first page still has 60; the next poll sees an empty page.
+  resolved = true;
+  timers.splice(0).forEach((fn) => fn());
+  await tick();
+  tree = popup();
+  assert.ok(!JSON.stringify(plain(tree)).includes("allGood"), "never claims all good while attention is non-zero");
+  popup();
+  await tick();
+  assert.deepEqual(plain(calls.at(-1)), ["status.workspace", { workspaceId: "ws-a" }], "empty later page falls back to page one");
 });

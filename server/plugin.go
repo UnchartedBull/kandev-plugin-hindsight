@@ -80,7 +80,7 @@ func (p *hindsightPlugin) run(ctx context.Context, cfg config, eng *engine, inte
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := scheduleReconciliation(ctx, cfg, eng.bindings.enabledWorkspaces(), eng.noteScan); err != nil && ctx.Err() == nil {
+		if err := scheduleReconciliation(ctx, cfg, eng.bindings.enabledWorkspaces(), eng.noteScanIfEnabled); err != nil && ctx.Err() == nil {
 			log.Print("Hindsight reconciliation incomplete; check viewer PAT, workspace grants, export limits, and ingestion operations")
 		}
 		select {
