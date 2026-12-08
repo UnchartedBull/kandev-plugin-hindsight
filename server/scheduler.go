@@ -47,6 +47,9 @@ func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string
 			}
 			response, err := client.Do(req)
 			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				err = errors.New("Kandev is unreachable at the configured URL")
 				noteScan(workspace, err)
 				failures = append(failures, err)
@@ -71,6 +74,9 @@ func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string
 			}
 			response.Body.Close()
 			if err != nil || reply.More == nil || reply.Retry == nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				err = errors.New("invalid Kandev reconciliation response")
 				noteScan(workspace, err)
 				failures = append(failures, err)

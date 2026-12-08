@@ -73,6 +73,13 @@ func (e *engine) scanError(workspace string) string {
 	return e.scanErrors[workspace]
 }
 
+/* A workspace disabled mid-pass makes its webhook answer 403; that is not a PAT failure, so only enabled ones record errors. */
+func (e *engine) noteScanIfEnabled(workspace string, err error) {
+	if e.bindings.enabledBank(workspace) != "" {
+		e.noteScan(workspace, err)
+	}
+}
+
 type taskState struct {
 	State      string `json:"state"` // exported | processing | retrying | not_exported
 	RetryAfter string `json:"retry_after,omitempty"`
@@ -236,8 +243,11 @@ const (
 	maxProblemChecks  = 50
 )
 
-/* workspaceStatus lists problems after the cursor task ID; the page ends at the list or check budget and returns the next cursor. */
-func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, workspace, after string) (*pluginsdk.PluginActionResponse, error) {
+/*
+workspaceStatus lists one page of problems starting at offset in the sorted problem list. The cursor is a plain position:
+it reveals nothing beyond counts.attention, unlike a task ID, and is ignored for callers who may see no titles at all.
+*/
+func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, workspace string, offset int) (*pluginsdk.PluginActionResponse, error) {
 	b, bound := eng.bindings.get(workspace)
 	if !bound {
 		return jsonAction(map[string]any{"bound": false}), nil
@@ -252,7 +262,7 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	listed, hidden, more, next := []problemTask{}, 0, 0, ""
+	listed, hidden, more, next := []problemTask{}, 0, 0, 0
 	if len(ids) > 0 {
 		p.mu.RLock()
 		src := p.source
@@ -263,33 +273,30 @@ func (p *hindsightPlugin) workspaceStatus(ctx context.Context, eng *engine, work
 				return nil, ctx.Err()
 			}
 		}
-		checks, last := 0, ""
-		for _, id := range ids {
-			if id <= after {
-				continue
+		switch {
+		case access == nil:
+			/* No conversation grants: one aggregate count, whatever cursor was sent. */
+			hidden = len(ids)
+		default:
+			offset = min(max(offset, 0), len(ids))
+			checks := 0
+			for i := offset; i < len(ids); i++ {
+				if len(listed) >= maxListedProblems || checks >= maxProblemChecks {
+					/* Not checked yet: reachable through the next page, so not counted as hidden. */
+					more, next = len(ids)-i, i
+					break
+				}
+				checks++
+				t, err := access.task(ctx, ids[i])
+				if err != nil {
+					return nil, err
+				}
+				if t == nil {
+					hidden++
+					continue
+				}
+				listed = append(listed, problemTask{ID: ids[i], Title: t.Task.Title, Error: problems[ids[i]]})
 			}
-			/* No conversation grants means none of the titles may be shown, on any page. */
-			if access == nil {
-				hidden++
-				continue
-			}
-			if len(listed) >= maxListedProblems || checks >= maxProblemChecks {
-				/* Not checked yet: reachable through the next page, so not counted as hidden. */
-				more++
-				next = last
-				continue
-			}
-			checks++
-			last = id
-			t, err := access.task(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-			if t == nil {
-				hidden++
-				continue
-			}
-			listed = append(listed, problemTask{ID: id, Title: t.Task.Title, Error: problems[id]})
 		}
 	}
 	out["problems"], out["hidden"], out["more"], out["next"] = listed, hidden, more, next

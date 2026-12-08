@@ -153,7 +153,7 @@ make build            # bin/kandev-plugin-hindsight
 
 export KANDEV_TOOLING=/path/to/kandev   # clean checkout at .kandev-tooling-ref
 make package-host     # current platform only
-make package          # Linux amd64 + macOS arm64 → kandev-plugin-hindsight-0.3.1.tar.gz
+make package          # Linux amd64 + macOS arm64 → kandev-plugin-hindsight-0.3.2.tar.gz
 ```
 
 ```text
