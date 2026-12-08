@@ -3,7 +3,9 @@
 .DEFAULT_GOAL := build
 
 BIN := bin/kandev-plugin-hindsight
-VERSION := $(shell sed -n 's/^version: //p' manifest.yaml)
+# YAML allows the version bare, single- or double-quoted; the test target checks all three.
+VERSION_OF = sed -nE "s/^version:[[:space:]]*['\"]?([^'\"[:space:]]+)['\"]?[[:space:]]*$$/\1/p"
+VERSION := $(shell $(VERSION_OF) manifest.yaml)
 STAGE := .build/stage
 PKG_OUT := kandev-plugin-hindsight-$(VERSION).tar.gz
 # Backend-owned plugin-pack requires an explicit root checkout, not an SDK replacement.
@@ -26,6 +28,7 @@ vet:
 test:
 	go test -race -count=1 ./server/...
 	node --test ui/bundle.test.js
+	@for v in 1.2.3 '"1.2.3"' "'1.2.3'" '"1.2.3"  '; do test "$$(printf 'version: %s\n' "$$v" | $(VERSION_OF))" = 1.2.3 || { echo "manifest version $$v parsed wrong" >&2; exit 1; }; done
 
 sdk-check:
 	go run github.com/kdlbs/kandev/pluginsdk/cmd/kandev-sdk-check@v0.1.0 --manifest manifest.yaml
