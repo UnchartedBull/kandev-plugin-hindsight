@@ -23,7 +23,10 @@ Give your Kandev agents a memory. This plugin copies archived Kandev tasks
 ## Quick start
 
 1. Run Hindsight with retain-replay support (see [Requirements](#requirements)).
-2. Install the package through **Settings → Plugins → Install plugin → Upload file**.
+2. In **Settings → Plugins → Install plugin → From URL**, paste the package URL
+   from the [latest release](https://github.com/UnchartedBull/kandev-plugin-hindsight/releases/latest),
+   e.g. `https://github.com/UnchartedBull/kandev-plugin-hindsight/releases/download/v0.3.3/kandev-plugin-hindsight-0.3.3.tar.gz`.
+   **Upload file** works too with a package you built yourself.
 3. Fill in **Settings → Plugins → Hindsight Task Memory**:
 
    | Field | What to enter |
@@ -155,13 +158,19 @@ make package          # Linux amd64 + macOS arm64, verified with Kandev's plugin
 ```text
 server/             Go plugin and tests
 ui/                 Settings page and top-bar bundle (plain JS, host React) and its Node test
-.github/workflows/  CI, package build, draft release
+.github/workflows/  CI: checks, verified package, approval-gated release
 manifest.yaml       Identity, version, capabilities, actions and settings schema
 ```
 
-The layout follows [Kandy](https://github.com/kdlbs/kandev-plugin-kandy). Pushing a
-`v*` tag on `main` creates a **draft** GitHub release; nothing is published or
-installed automatically.
+The layout follows [Kandy](https://github.com/kdlbs/kandev-plugin-kandy).
+
+### Releases
+
+Bump `version` in `manifest.yaml` in a PR. After it merges, CI builds and verifies
+the package, then waits for approval in the `release` environment before it tags
+`vX.Y.Z` and publishes a GitHub release with the package and its `checksums.txt`.
+Merges that leave the version unchanged, or whose version is already released,
+don't publish. Publishing never installs or upgrades the plugin in Kandev.
 
 ## References
 
