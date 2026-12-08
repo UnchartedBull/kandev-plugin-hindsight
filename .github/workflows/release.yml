@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+# Releases queue instead of cancelling, so a publish is never cut off.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  check:
+    name: Check for an unreleased version
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      unreleased: ${{ steps.release.outputs.unreleased }}
+    steps:
+      # Only a version without a release asks for publish approval; other main pushes stop here.
+      - name: Look up the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.ci.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG is already released."
+            echo "unreleased=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "unreleased=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    name: Publish release
+    needs: [ci, check]
+    if: needs.check.outputs.unreleased == 'true'
+    runs-on: ubuntu-latest
+    # Publishing is its own approval step: the release environment requires a reviewer.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kandev-plugin-hindsight
+
+      - name: Tag and publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.ci.outputs.tag }}
+          FILE: ${{ needs.ci.outputs.file }}
+        run: |
+          set -euo pipefail
+          sha256sum "$FILE" > checksums.txt
+          gh release create "$TAG" "$FILE" checksums.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes

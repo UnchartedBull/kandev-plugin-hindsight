@@ -3,12 +3,17 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+  # Release runs the same checks and package on main before it publishes.
+  workflow_call:
+    outputs:
+      file:
+        value: ${{ jobs.package.outputs.file }}
+      tag:
+        value: ${{ jobs.package.outputs.tag }}
 
-# Superseded PR runs may be cancelled; a main run may be publishing, so it always finishes.
+# A fixed group: inside a called workflow, github.workflow names the caller and would collide with its group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -39,7 +44,6 @@ jobs:
     outputs:
       file: ${{ steps.package.outputs.file }}
       tag: ${{ steps.package.outputs.tag }}
-      unreleased: ${{ steps.release.outputs.unreleased }}
     env:
       KANDEV_TOOLING: ${{ github.workspace }}/.build/kandev-tooling
     steps:
@@ -81,20 +85,6 @@ jobs:
           echo "file=$(make -s package-file)" >> "$GITHUB_OUTPUT"
           echo "tag=v$(make -s version)" >> "$GITHUB_OUTPUT"
 
-      # Only a version without a release asks for publish approval; other main pushes skip the gate.
-      - name: Check whether this version is released
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.package.outputs.tag }}
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "unreleased=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "unreleased=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload installable package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -102,28 +92,3 @@ jobs:
           path: ${{ steps.package.outputs.file }}
           if-no-files-found: error
           compression-level: 0
-
-  publish:
-    name: Publish release
-    needs: [verify, package]
-    if: github.event_name == 'push' && needs.package.outputs.unreleased == 'true'
-    runs-on: ubuntu-latest
-    # Publishing is its own approval step: the release environment requires a reviewer.
-    environment: release
-    permissions:
-      contents: write
-    steps:
-      - name: Download verified package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: kandev-plugin-hindsight
-
-      - name: Tag and publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.package.outputs.tag }}
-          FILE: ${{ needs.package.outputs.file }}
-        run: |
-          set -euo pipefail
-          sha256sum "$FILE" > checksums.txt
-          gh release create "$TAG" "$FILE" checksums.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes

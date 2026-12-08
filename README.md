@@ -158,7 +158,7 @@ make package          # Linux amd64 + macOS arm64, verified with Kandev's plugin
 ```text
 server/             Go plugin and tests
 ui/                 Settings page and top-bar bundle (plain JS, host React) and its Node test
-.github/workflows/  CI: checks, verified package, approval-gated release
+.github/workflows/  ci.yml on PRs; release.yml on main runs CI, then the approval-gated publish
 manifest.yaml       Identity, version, capabilities, actions and settings schema
 ```
 
@@ -166,9 +166,9 @@ The layout follows [Kandy](https://github.com/kdlbs/kandev-plugin-kandy).
 
 ### Releases
 
-Bump `version` in `manifest.yaml` in a PR. After it merges, CI builds and verifies
-the package, then waits for approval in the `release` environment before it tags
-`vX.Y.Z` and publishes a GitHub release with the package and its `checksums.txt`.
+Bump `version` in `manifest.yaml` in a PR. After it merges, the Release workflow runs
+CI again on `main`, then waits for approval in the `release` environment before it tags
+`vX.Y.Z` and publishes a GitHub release with the verified package and its `checksums.txt`.
 Merges that leave the version unchanged, or whose version is already released,
 don't publish. Publishing never installs or upgrades the plugin in Kandev.
 
