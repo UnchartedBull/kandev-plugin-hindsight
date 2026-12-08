@@ -36,8 +36,8 @@ type bindingStore struct {
 	snapshot atomic.Pointer[map[string]binding]
 }
 
-/* openBindings loads the store, importing pre-0.2 config banks once as already exported. */
-func openBindings(dir string, legacy map[string]string) (*bindingStore, error) {
+/* openBindings loads the store under its lock, creating an empty file on first use. */
+func openBindings(dir string) (*bindingStore, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, errors.New("cannot create plugin state directory")
 	}
@@ -46,15 +46,7 @@ func openBindings(dir string, legacy map[string]string) (*bindingStore, error) {
 		return nil, errors.New("cannot open bank binding lock")
 	}
 	s := &bindingStore{path: filepath.Join(dir, "bindings.json"), lock: lock}
-	err = s.update(func(m map[string]binding, exists bool) error {
-		if exists {
-			return nil
-		}
-		for workspace, bank := range legacy {
-			m[workspace] = binding{Bank: bank, Enabled: true, Exported: true}
-		}
-		return nil
-	})
+	err = s.update(func(map[string]binding) error { return nil })
 	if err != nil {
 		lock.Close()
 		return nil, err
@@ -87,7 +79,7 @@ func (s *bindingStore) enabledWorkspaces() []string {
 }
 
 func (s *bindingStore) set(workspace, bank string, enabled bool) error {
-	return s.update(func(m map[string]binding, _ bool) error {
+	return s.update(func(m map[string]binding) error {
 		current, bound := m[workspace]
 		if bound && current.Exported && current.Bank != bank {
 			return errBindingLocked
@@ -107,7 +99,7 @@ func (s *bindingStore) claim(workspace, bank string) error {
 	if b, ok := s.get(workspace); ok && b.Exported && b.Enabled && b.Bank == bank {
 		return nil
 	}
-	return s.update(func(m map[string]binding, _ bool) error {
+	return s.update(func(m map[string]binding) error {
 		b, ok := m[workspace]
 		if !ok || b.Bank != bank || !b.Enabled {
 			return errBindingMoved
@@ -119,18 +111,18 @@ func (s *bindingStore) claim(workspace, bank string) error {
 }
 
 /* update re-reads the file under a cross-process lock so overlapping plugin processes never lose a claim. */
-func (s *bindingStore) update(change func(map[string]binding, bool) error) error {
+func (s *bindingStore) update(change func(map[string]binding) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := syscall.Flock(int(s.lock.Fd()), syscall.LOCK_EX); err != nil {
 		return errors.New("cannot lock bank bindings")
 	}
 	defer syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN)
-	m, exists, err := s.read()
+	m, err := s.read()
 	if err != nil {
 		return err
 	}
-	if err := change(m, exists); err != nil {
+	if err := change(m); err != nil {
 		s.snapshot.Store(&m)
 		return err
 	}
@@ -148,22 +140,20 @@ func (s *bindingStore) update(change func(map[string]binding, bool) error) error
 	return nil
 }
 
-func (s *bindingStore) read() (map[string]binding, bool, error) {
+func (s *bindingStore) read() (map[string]binding, error) {
 	m := make(map[string]binding)
 	f, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return m, false, nil
+		return m, nil
 	}
 	if err != nil {
-		return nil, false, errors.New("cannot open bank bindings")
+		return nil, errors.New("cannot open bank bindings")
 	}
 	defer f.Close()
-	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&m); err != nil || validBindings(m) != nil {
-		return nil, false, errors.New("invalid bank bindings file")
+	if err := decodeStrict(io.LimitReader(f, 1<<20), &m); err != nil || validBindings(m) != nil {
+		return nil, errors.New("invalid bank bindings file")
 	}
-	return m, true, nil
+	return m, nil
 }
 
 func validBindings(m map[string]binding) error {

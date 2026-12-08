@@ -38,7 +38,7 @@ jobs:
             echo "Release commit must be reachable from origin/main." >&2
             exit 1
           }
-          sh scripts/verify-release-version.sh "$TAG"
+          [ "$TAG" = "v$(make -s version)" ] || { echo "Tag $TAG differs from manifest version $(make -s version)." >&2; exit 1; }
 
       - name: Read pinned packaging tooling revision
         id: tooling
@@ -69,17 +69,9 @@ jobs:
         id: verify
         run: |
           set -euo pipefail
-          make sdk-check
-          make check-format
-          make vet
-          make test
-          make build
-          make package-host
+          make check
           make package
-          package_file="$(make -s package-file)"
-          sh scripts/verify-package.sh "$package_file" full
-          sh scripts/verify-release-version.sh "$TAG" "$package_file"
-          echo "package=$package_file" >> "$GITHUB_OUTPUT"
+          echo "package=$(make -s package-file)" >> "$GITHUB_OUTPUT"
 
       - name: Create draft GitHub release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2

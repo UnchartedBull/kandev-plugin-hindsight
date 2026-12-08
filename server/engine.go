@@ -64,9 +64,6 @@ type engine struct {
 }
 
 func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) {
-	if dir == "" {
-		return nil, errors.New("KANDEV_PLUGIN_DATA_DIR is required")
-	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, errors.New("cannot create plugin state directory")
 	}
@@ -81,12 +78,16 @@ func newEngine(cfg config, src source, mem memory, dir string) (*engine, error) 
 	if err != nil {
 		return nil, errors.New("cannot open plugin state lock")
 	}
-	bindings, err := openBindings(dir, cfg.LegacyBanks)
+	bindings, err := openBindings(dir)
 	if err != nil {
 		lock.Close()
 		return nil, err
 	}
-	return &engine{cfg: cfg, source: src, memory: mem, dir: dir, budget: batchBudget, lock: lock, bindings: bindings, claimed: make(map[string]bool)}, nil
+	return &engine{
+		cfg: cfg, source: src, memory: mem, dir: dir, budget: batchBudget, lock: lock, bindings: bindings,
+		claimed: make(map[string]bool), cursors: make(map[string]string),
+		problems: make(map[string]map[string]string), scanned: make(map[string]time.Time), scanErrors: make(map[string]string),
+	}, nil
 }
 
 /* bank is the workspace's bound bank even while disabled, so existing records keep validating. */
@@ -115,13 +116,8 @@ func (e *engine) load(workspace, task string) (syncRecord, error) {
 		return r, errors.New("cannot open synchronization record")
 	}
 	defer f.Close()
-	decoder := json.NewDecoder(io.LimitReader(f, 32<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&r); err != nil {
+	if err := decodeStrict(io.LimitReader(f, 32<<20), &r); err != nil {
 		return r, errors.New("invalid synchronization record")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return r, errors.New("invalid synchronization record trailer")
 	}
 	if r.Instance != e.cfg.InstanceID || r.Workspace != workspace || r.Task != task || r.Bank != e.bank(workspace) {
 		return r, errors.New("synchronization identity or bank mapping changed")
@@ -167,9 +163,6 @@ func (e *engine) ReconcileNext(ctx context.Context, workspace string) (bool, err
 		return false, err
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
-	if e.cursors == nil {
-		e.cursors = make(map[string]string)
-	}
 	deadline := time.Now().Add(e.budget)
 	var failures []error
 	worked := false

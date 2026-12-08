@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/url"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -35,11 +35,8 @@ func newSDKSource(host pluginsdk.Host, cfg config) (*sdkSource, error) {
 	if !ok || !exactOK {
 		return nil, errors.New("Kandev host does not support exact workspace queries and capability discovery; upgrade the host and grant exact workspace reads")
 	}
-	u, err := url.Parse(cfg.KandevURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && plainHTTPAllowed(u, cfg))) || cfg.InstanceID == "" {
-		return nil, errors.New("configure an instance ID and an absolute credential-free Kandev URL (HTTPS unless loopback or insecure HTTP is explicitly allowed)")
-	}
-	return &sdkSource{queries: queries, exact: exact, cfg: cfg, sourceURL: strings.TrimRight(u.String(), "/")}, nil
+	/* parseConfig has already vetted the URL and instance ID. */
+	return &sdkSource{queries: queries, exact: exact, cfg: cfg, sourceURL: strings.TrimRight(cfg.KandevURL, "/")}, nil
 }
 
 func (s *sdkSource) authorized(workspace string) bool {
@@ -52,25 +49,14 @@ func (s *sdkSource) capabilities(ctx context.Context, workspace string, methods 
 		return errors.New("Kandev exact workspace capability discovery failed; check host support and workspace authorization")
 	}
 	for _, method := range methods {
-		allowed := false
-		for _, operation := range capabilities.Operations {
-			if operation.Method == method && operation.Supported && operation.Authorized {
-				allowed = true
-				break
-			}
-		}
+		allowed := slices.ContainsFunc(capabilities.Operations, func(op pluginsdk.CapabilityOperation) bool {
+			return op.Method == method && op.Supported && op.Authorized
+		})
 		if !allowed {
 			return errors.New("required Kandev exact evidence reads are unsupported or unauthorized; enable workspace read grants and invoke from a supported live handler context")
 		}
 	}
 	return nil
-}
-func sourceRequestID() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", errSourceRead
-	}
-	return hex.EncodeToString(value[:]), nil
 }
 
 func sourceReadError(ctx context.Context) error {
@@ -87,10 +73,7 @@ func sourcePages[T any](ctx context.Context, workspace string, fetch func(string
 	var receipt pluginsdk.HostReadReceipt
 	seen := make(map[string]bool)
 	for {
-		request, err := sourceRequestID()
-		if err != nil {
-			return nil, err
-		}
+		request := rand.Text()
 		rows, info, err := fetch(request, page)
 		if err != nil {
 			return nil, sourceReadError(ctx)
@@ -147,11 +130,7 @@ func (s *sdkSource) Tasks(ctx context.Context, workspace string) ([]taskRef, err
 		return nil, err
 	}
 	// Partition the complete normal-workflow audience, not an oversized all-task snapshot.
-	ids := make([]string, 0, len(workflows))
-	for id := range workflows {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
+	ids := slices.Sorted(maps.Keys(workflows))
 	var tasks []taskRef
 	seen := make(map[string]bool)
 	for _, workflow := range ids {
@@ -182,10 +161,7 @@ func (s *sdkSource) Tasks(ctx context.Context, workspace string) ([]taskRef, err
 }
 
 func (s *sdkSource) task(ctx context.Context, workspace, id string) (pluginsdk.ExactTaskObservation, error) {
-	request, err := sourceRequestID()
-	if err != nil {
-		return pluginsdk.ExactTaskObservation{}, err
-	}
+	request := rand.Text()
 	row, receipt, err := s.queries.GetTask(ctx, pluginsdk.ExactTaskGetQuery{RequestID: request, WorkspaceID: workspace, TaskID: id})
 	if err != nil {
 		return row, sourceReadError(ctx)
@@ -285,11 +261,8 @@ func (s *sdkSource) Document(ctx context.Context, workspace, id string) (documen
 			chronological = append(chronological, datedMessage{date: date, id: m.ID, msg: messageEvidence{At: m.CreatedAt, From: from, Kind: strings.TrimPrefix(cmp.Or(m.Type, "message"), "message"), Text: m.Content}})
 		}
 	}
-	sort.Slice(chronological, func(i, j int) bool {
-		if chronological[i].date.Equal(chronological[j].date) {
-			return chronological[i].id < chronological[j].id
-		}
-		return chronological[i].date.Before(chronological[j].date)
+	slices.SortFunc(chronological, func(a, b datedMessage) int {
+		return cmp.Or(a.date.Compare(b.date), cmp.Compare(a.id, b.id))
 	})
 	for _, message := range chronological {
 		evidence.Conversation = append(evidence.Conversation, message.msg)

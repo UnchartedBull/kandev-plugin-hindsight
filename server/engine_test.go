@@ -76,17 +76,29 @@ func (m *testMemory) Operation(_ context.Context, _, id string) (operation, erro
 
 func engineFixture(t *testing.T) (*engine, *testSource, *testMemory) {
 	t.Helper()
-	cfg := config{InstanceID: "instance", LegacyBanks: map[string]string{"workspace": "bank"}}
+	cfg := config{InstanceID: "instance"}
 	src := &testSource{refs: []taskRef{{ID: "task", Archived: true}}, doc: document{
 		ID: "instance/workspace/task", Content: "The first approach failed; no deployment was performed.",
 		Metadata: map[string]string{"workspace_id": "workspace", "task_id": "task"},
 	}}
 	mem := &testMemory{}
-	eng, err := newEngine(cfg, src, mem, t.TempDir())
+	return newBoundEngine(t, cfg, src, mem, t.TempDir()), src, mem
+}
+
+/* newBoundEngine opens an engine on dir with "workspace" bound to "bank" and already exported, so the bank is fixed. */
+func newBoundEngine(t *testing.T, cfg config, src source, mem memory, dir string) *engine {
+	t.Helper()
+	eng, err := newEngine(cfg, src, mem, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return eng, src, mem
+	if err := eng.bindings.set("workspace", "bank", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.bindings.claim("workspace", "bank"); err != nil {
+		t.Fatal(err)
+	}
+	return eng
 }
 
 func reconcile(t *testing.T, eng *engine) {
