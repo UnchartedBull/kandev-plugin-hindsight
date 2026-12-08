@@ -70,9 +70,6 @@ restart.
   be reset to defaults. With one admin this is theoretical.
 - Configure a bank's mission and dispositions in Hindsight. Keep task memory apart
   from unrelated personal memories.
-- Upgrading from 0.1.0 imports the old `banks` setting once, as already exported
-  bindings. The upgrade adds admin actions and a UI, so re-approve the plugin's
-  capabilities.
 
 ## Requirements
 
@@ -148,20 +145,18 @@ recover deleted worktree files.
 ## Development
 
 ```sh
-make check            # SDK check, gofmt, vet, Go race tests, UI and script tests
+make check            # SDK check, gofmt, vet, Go race tests, UI tests
 make build            # bin/kandev-plugin-hindsight
 
 export KANDEV_TOOLING=/path/to/kandev   # clean checkout at .kandev-tooling-ref
-make package-host     # current platform only
-make package          # Linux amd64 + macOS arm64 → kandev-plugin-hindsight-0.3.2.tar.gz
+make package          # Linux amd64 + macOS arm64, verified with Kandev's plugin-package-verify
 ```
 
 ```text
 server/             Go plugin and tests
-ui/                 Settings page bundle (plain JS, host React) and its Node test
-scripts/            Package, tooling and release validation
+ui/                 Settings page and top-bar bundle (plain JS, host React) and its Node test
 .github/workflows/  CI, package build, draft release
-manifest.yaml       Identity, capabilities, actions and settings schema
+manifest.yaml       Identity, version, capabilities, actions and settings schema
 ```
 
 The layout follows [Kandy](https://github.com/kdlbs/kandev-plugin-kandy). Pushing a

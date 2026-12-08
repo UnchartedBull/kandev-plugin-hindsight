@@ -26,6 +26,14 @@ func TestConfigRequiresSecureSettings(t *testing.T) {
 		{"api_key": "secret\nheader"},
 		{"interval_seconds": 1},
 		{"unknown_setting": true},
+		{"hindsight_url": "ftp://memory.example"},
+		{"hindsight_url": "https://memory.example?"},
+		{"hindsight_url": "https://memory.example#"},
+		{"hindsight_url": "https://memory.example#secret"},
+		{"hindsight_url": "//memory.example"},
+		{"hindsight_url": "https:///missing"},
+		{"hindsight_url": "https://%"},
+		{"api_key": "secret\r\nInjected: header"},
 	} {
 		values := make(map[string]any)
 		for key, value := range base {
@@ -58,7 +66,7 @@ func TestRecallUsesHostWorkspaceAndWorksWithoutLLM(t *testing.T) {
 		w.Write([]byte(`{"results":[{"text":"Authentication remained enabled because disabling it did not fix routing.","document_id":"task-doc","metadata":{"instance_id":"instance","workspace_id":"workspace","task_id":"task","source_url":"https://kandev.example"}}]}`))
 	}))
 	defer server.Close()
-	cfg := config{HindsightURL: server.URL, APIKey: "test-key", AllowInsecureHTTP: true, LegacyBanks: map[string]string{"workspace": "bank"}}
+	cfg := config{HindsightURL: server.URL, APIKey: "test-key", AllowInsecureHTTP: true}
 	client, err := newHindsightClient(cfg)
 	if err != nil {
 		t.Fatal(err)

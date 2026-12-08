@@ -31,10 +31,7 @@ func TestEngineRestartHelper(t *testing.T) {
 		t.Skip("subprocess helper")
 	}
 	fixture, src, mem := engineFixture(t)
-	eng, err := newEngine(fixture.cfg, src, mem, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newBoundEngine(t, fixture.cfg, src, mem, dir)
 	if os.Getenv("HINDSIGHT_TEST_PHASE") == "submit" {
 		reconcile(t, eng)
 		return

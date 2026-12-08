@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"sync"
 
@@ -51,10 +50,7 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 		_ = json.Unmarshal(req.Body, &input)
 		return p.workspaceStatus(ctx, eng, workspace, input.Offset)
 	case "status.scan":
-		select {
-		case p.wake <- struct{}{}:
-		default:
-		}
+		p.poke()
 		return jsonAction(map[string]bool{"queued": true}), nil
 	case "status.task":
 		if req.Context.TaskID == "" {
@@ -73,9 +69,7 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 			Bank    string `json:"bank"`
 			Enabled bool   `json:"enabled"`
 		}
-		decoder := json.NewDecoder(bytes.NewReader(req.Body))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !identityPattern.MatchString(input.Bank) {
+		if decodeStrict(bytes.NewReader(req.Body), &input) != nil || !identityPattern.MatchString(input.Bank) {
 			return actionError(http.StatusBadRequest, "choose a bank"), nil
 		}
 		/* Rebinding the current bank (e.g. disabling) needs no Hindsight round-trip, so it works while Hindsight is down. */
@@ -95,18 +89,13 @@ func (p *hindsightPlugin) HandleAction(ctx context.Context, req *pluginsdk.Plugi
 		case err != nil:
 			return nil, err
 		}
-		select {
-		case p.wake <- struct{}{}:
-		default:
-		}
+		p.poke()
 		return p.bankSettings(ctx, eng, client, workspace, "")
 	case "banks.create":
 		var input struct {
 			Bank string `json:"bank"`
 		}
-		decoder := json.NewDecoder(bytes.NewReader(req.Body))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !identityPattern.MatchString(input.Bank) {
+		if decodeStrict(bytes.NewReader(req.Body), &input) != nil || !identityPattern.MatchString(input.Bank) {
 			return actionError(http.StatusBadRequest, "bank IDs use letters, digits, dot, dash and underscore (up to 128)"), nil
 		}
 		exists, err := client.BankExists(ctx, input.Bank)
@@ -131,7 +120,7 @@ func (p *hindsightPlugin) bankSettings(ctx context.Context, eng *engine, client 
 		settings.Binding = &b
 	}
 	/* The local binding stays visible (and switchable) when Hindsight is unreachable. */
-	banks, truncated, err := client.Banks(ctx, "")
+	banks, truncated, err := client.Banks(ctx)
 	settings.Truncated, settings.Unavailable = truncated, err != nil
 	for _, bank := range banks {
 		label := bank.ID
@@ -142,17 +131,7 @@ func (p *hindsightPlugin) bankSettings(ctx context.Context, eng *engine, client 
 		}
 		settings.Banks = append(settings.Banks, bankOption{ID: bank.ID, Label: label, Supported: identityPattern.MatchString(bank.ID)})
 	}
-	body, _ := json.Marshal(settings)
-	return &pluginsdk.PluginActionResponse{Body: body, Headers: map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"}}, nil
-}
-
-func containsBank(banks []bankInfo, id string) bool {
-	for _, bank := range banks {
-		if bank.ID == id {
-			return true
-		}
-	}
-	return false
+	return jsonAction(settings), nil
 }
 
 func actionError(status int, message string) *pluginsdk.PluginActionResponse {
@@ -168,10 +147,7 @@ type connectionCheck struct {
 
 func (p *hindsightPlugin) testConnection(ctx context.Context) *pluginsdk.PluginActionResponse {
 	checks := []connectionCheck{{Name: "settings"}}
-	reply := func() *pluginsdk.PluginActionResponse {
-		body, _ := json.Marshal(map[string]any{"checks": checks})
-		return &pluginsdk.PluginActionResponse{Body: body, Headers: map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"}}
-	}
+	reply := func() *pluginsdk.PluginActionResponse { return jsonAction(map[string]any{"checks": checks}) }
 	host := p.Host()
 	if host == nil {
 		checks[0].Detail = "the plugin is not connected to Kandev yet"
@@ -201,7 +177,7 @@ func probeHindsight(ctx context.Context, cfg config) error {
 	if err != nil {
 		return err
 	}
-	if _, _, err := client.Banks(ctx, ""); err != nil {
+	if _, _, err := client.Banks(ctx); err != nil {
 		var status statusError
 		if errors.As(err, &status) && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
 			return errors.New("Hindsight rejected the API key")

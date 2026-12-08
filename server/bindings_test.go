@@ -15,33 +15,6 @@ import (
 	"github.com/kdlbs/kandev/pluginsdk"
 )
 
-func TestLegacyBanksImportAsExportedAndStayBound(t *testing.T) {
-	dir := t.TempDir()
-	b, err := openBindings(dir, map[string]string{"workspace": "bank"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := b.get("workspace"); got != (binding{Bank: "bank", Enabled: true, Exported: true}) {
-		t.Fatalf("legacy import = %+v", got)
-	}
-	if err := b.set("workspace", "other", true); !errors.Is(err, errBindingLocked) {
-		t.Fatalf("exported legacy workspace was remapped: %v", err)
-	}
-	b.close()
-	/* Import happens once; a later config value must not override the file. */
-	b, err = openBindings(dir, map[string]string{"workspace": "changed", "second": "bank-two"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.close()
-	if got, _ := b.get("workspace"); got.Bank != "bank" || b.enabledBank("second") != "" {
-		t.Fatalf("legacy config re-imported over the bindings file: %+v", *b.snapshot.Load())
-	}
-	if _, err := openBindings(t.TempDir(), map[string]string{"one": "shared", "two": "shared"}); err == nil {
-		t.Fatal("shared legacy bank was imported")
-	}
-}
-
 func TestBindingIsChangeableUntilFirstExport(t *testing.T) {
 	b := testBindings(t, nil)
 	if err := b.set("workspace", "wrong", true); err != nil {
@@ -72,12 +45,12 @@ func TestBindingIsChangeableUntilFirstExport(t *testing.T) {
 
 func TestClaimSeesBindingsWrittenByAnotherProcess(t *testing.T) {
 	dir := t.TempDir()
-	first, err := openBindings(dir, nil)
+	first, err := openBindings(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer first.close()
-	second, err := openBindings(dir, nil)
+	second, err := openBindings(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +131,7 @@ func invoke(t *testing.T, p *hindsightPlugin, key, body string) (int, map[string
 
 func TestBankActionsListAndBindExistingBanks(t *testing.T) {
 	eng, _, _ := engineFixture(t)
-	fresh, err := openBindings(filepath.Join(t.TempDir(), "sync"), nil)
+	fresh, err := openBindings(filepath.Join(t.TempDir(), "sync"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +189,7 @@ func TestBindingsFileRejectsTampering(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bindings.json"), []byte(`{"a":{"bank":"x","enabled":true,"exported":true},"b":{"bank":"x","enabled":true,"exported":false}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openBindings(dir, nil); err == nil {
+	if _, err := openBindings(dir); err == nil {
 		t.Fatal("bindings file with a shared bank was accepted")
 	}
 }

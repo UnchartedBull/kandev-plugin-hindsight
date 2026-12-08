@@ -98,7 +98,7 @@ func TestSchedulerDoesNotFollowCredentialRedirects(t *testing.T) {
 	defer target.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
 	defer server.Close()
-	cfg := config{KandevURL: server.URL, KandevPAT: "viewer-pat", LegacyBanks: map[string]string{"workspace": "bank"}}
+	cfg := config{KandevURL: server.URL, KandevPAT: "viewer-pat"}
 	if err := scheduleReconciliation(context.Background(), cfg, []string{"workspace"}, func(string, error) {}); err == nil || leaked {
 		t.Fatal("scheduler followed a credential-bearing redirect")
 	}

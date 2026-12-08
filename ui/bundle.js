@@ -291,7 +291,7 @@
           "div",
           { className: "flex items-center justify-between gap-3" },
           h(ui.Label, { htmlFor: "hindsight-bank-" + workspaceId }, t("bank")),
-          binding && ui.IntegrationEnabledControl
+          binding
             ? h(ui.IntegrationEnabledControl, {
                 id: "enabled-" + workspaceId,
                 enabled: binding.enabled,
@@ -355,7 +355,7 @@
     return { processing: "accent", retrying: "warn", exported: "ok" }[status.task.state] || "muted";
   }
 
-  var TONE_COLORS = { ok: "#3ecf8e", warn: "#f5b84d", err: "#f06a6a", accent: "#6d8cff", muted: "#8c8c8c" };
+  var COUNTER_COLORS = { accent: "#6d8cff", warn: "#f5b84d", err: "#f06a6a" };
 
   /*
   Loads one action for the current selectors; a null input loads nothing. Results are keyed by the request, so a
@@ -417,17 +417,7 @@
     var ACTION_TONES = { ok: "success", warn: "warning", err: "danger" };
 
     function chip(label, toneName, badge, onClick) {
-      if (ui.Action) {
-        return h(ui.Action, { label: label, icon: "🧠", badge: badge || undefined, tone: ACTION_TONES[toneName] || "neutral", onClick: onClick });
-      }
-      var icon = h(
-        "span",
-        { style: { display: "inline-flex", alignItems: "center", gap: 6 } },
-        h("span", { style: { width: 8, height: 8, borderRadius: 4, background: TONE_COLORS[toneName] } }),
-        "🧠",
-        badge ? h("span", null, badge) : null,
-      );
-      return h(ui.Button, { variant: "ghost", size: "sm", title: label, "aria-label": label, onClick: onClick }, icon);
+      return h(ui.Action, { label: label, icon: "🧠", badge: badge || undefined, tone: ACTION_TONES[toneName] || "neutral", onClick: onClick });
     }
 
     function open(title, Content) {
@@ -507,9 +497,9 @@
           "div",
           { style: { display: "flex", alignItems: "baseline", flexWrap: "wrap" } },
           h(Counter, { label: t("exported"), value: c.exported }),
-          h(Counter, { label: t("processing"), value: c.processing, colour: TONE_COLORS.accent }),
-          h(Counter, { label: t("retrying"), value: c.retrying, colour: TONE_COLORS.warn }),
-          h(Counter, { label: t("attention"), value: c.attention, colour: TONE_COLORS.err }),
+          h(Counter, { label: t("processing"), value: c.processing, colour: COUNTER_COLORS.accent }),
+          h(Counter, { label: t("retrying"), value: c.retrying, colour: COUNTER_COLORS.warn }),
+          h(Counter, { label: t("attention"), value: c.attention, colour: COUNTER_COLORS.err }),
           h(ui.Button, { variant: "outline", size: "sm", disabled: !status.enabled, onClick: scan, style: { marginLeft: "auto" } }, t("scanNow")),
         ),
         status.problems.length || status.hidden || status.more

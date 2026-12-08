@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,9 +22,6 @@ func (e *engine) note(workspace, task string, err error) {
 	}
 	e.statusMu.Lock()
 	defer e.statusMu.Unlock()
-	if e.problems == nil {
-		e.problems = make(map[string]map[string]string)
-	}
 	if err == nil || errors.Is(err, errRetryScheduled) {
 		delete(e.problems[workspace], task)
 		return
@@ -47,9 +45,6 @@ func (e *engine) finishScan(workspace string, tasks []taskRef) {
 			delete(e.problems[workspace], id)
 		}
 	}
-	if e.scanned == nil {
-		e.scanned = make(map[string]time.Time)
-	}
 	e.scanned[workspace] = time.Now().UTC()
 	delete(e.scanErrors, workspace)
 }
@@ -61,9 +56,6 @@ func (e *engine) noteScan(workspace string, err error) {
 	}
 	e.statusMu.Lock()
 	defer e.statusMu.Unlock()
-	if e.scanErrors == nil {
-		e.scanErrors = make(map[string]string)
-	}
 	e.scanErrors[workspace] = err.Error()
 }
 
@@ -133,10 +125,7 @@ func (e *engine) counts(workspace string) (workspaceCounts, map[string]string, s
 	}
 	e.statusMu.Lock()
 	defer e.statusMu.Unlock()
-	problems := make(map[string]string, len(e.problems[workspace]))
-	for id, msg := range e.problems[workspace] {
-		problems[id] = msg
-	}
+	problems := maps.Clone(e.problems[workspace])
 	c.Attention = len(problems)
 	scanned := ""
 	if t, ok := e.scanned[workspace]; ok {
@@ -186,9 +175,6 @@ func newTaskAccess(ctx context.Context, src *sdkSource, workspace string) (*task
 
 /* task returns nil for deleted or inaccessible tasks; an error only when the request itself was cancelled. */
 func (a *taskAccess) task(ctx context.Context, id string) (*pluginsdk.ExactTaskObservation, error) {
-	if id == "" {
-		return nil, nil
-	}
 	if t, ok := a.seen[id]; ok {
 		return t, nil
 	}
@@ -343,7 +329,7 @@ func (p *hindsightPlugin) taskStatusAction(ctx context.Context, eng *engine, wor
 		out["memories"], out["withheld"] = []map[string]any{}, 0
 		return jsonAction(out), nil
 	}
-	response, err := client.Recall(ctx, b.Bank, recallRequest{Query: query, Budget: "low", MaxTokens: 2048, Types: []string{"world", "experience"}})
+	response, err := client.Recall(ctx, b.Bank, query)
 	if err != nil {
 		/* The local task state is still worth showing when only the search failed. */
 		out["memories"], out["withheld"], out["recall_error"] = []map[string]any{}, 0, true

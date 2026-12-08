@@ -6,15 +6,13 @@ import (
 )
 
 type config struct {
-	InstanceID   string `json:"instance_id"`
-	KandevURL    string `json:"kandev_url"`
-	KandevPAT    string `json:"kandev_pat"`
-	HindsightURL string `json:"hindsight_url"`
-	APIKey       string `json:"api_key"`
-	/* Pre-0.2 mapping, imported once into the bindings file; Settings > Integrations owns it now. */
-	LegacyBanks       map[string]string `json:"banks"`
-	IntervalSeconds   int               `json:"interval_seconds"`
-	AllowInsecureHTTP bool              `json:"allow_insecure_http"`
+	InstanceID        string `json:"instance_id"`
+	KandevURL         string `json:"kandev_url"`
+	KandevPAT         string `json:"kandev_pat"`
+	HindsightURL      string `json:"hindsight_url"`
+	APIKey            string `json:"api_key"`
+	IntervalSeconds   int    `json:"interval_seconds"`
+	AllowInsecureHTTP bool   `json:"allow_insecure_http"`
 }
 
 type taskRef struct {

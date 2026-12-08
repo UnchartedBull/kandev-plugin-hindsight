@@ -115,7 +115,7 @@ func sourceFixture(t *testing.T) (*sdkSource, *fakeSourceQueries, *fakeSourceHos
 	archived := "2026-01-02T00:00:00Z"
 	q := &fakeSourceQueries{task: pluginsdk.ExactTaskObservation{Task: pluginsdk.Task{ID: "task", WorkspaceID: "workspace", WorkflowID: "workflow", Title: "Original", Description: "Relevant task", State: "cancelled", UpdatedAt: archived, ArchivedAt: &archived, Repositories: []pluginsdk.TaskRepository{{RepositoryID: "repository", BaseBranch: "main", CheckoutBranch: "attempt"}}, PullRequests: []pluginsdk.TaskPullRequest{{URL: "https://github.com/example/repo/pull/1", Number: 1, State: "closed"}}, Metadata: map[string]any{"private": "arbitrary secret metadata"}}, ResourceVersion: "revision-1", CanonicalStatus: "cancelled", StatusKnown: true}}
 	host := &fakeSourceHost{queries: q}
-	s, err := newSDKSource(host, config{InstanceID: "instance", KandevURL: "https://kandev.example", LegacyBanks: map[string]string{"workspace": "bank"}})
+	s, err := newSDKSource(host, config{InstanceID: "instance", KandevURL: "https://kandev.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,13 +123,18 @@ func sourceFixture(t *testing.T) (*sdkSource, *fakeSourceQueries, *fakeSourceHos
 	return s, q, host
 }
 
-func testBindings(t *testing.T, legacy map[string]string) *bindingStore {
+func testBindings(t *testing.T, banks map[string]string) *bindingStore {
 	t.Helper()
-	b, err := openBindings(t.TempDir(), legacy)
+	b, err := openBindings(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(b.close)
+	for workspace, bank := range banks {
+		if err := b.set(workspace, bank, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return b
 }
 

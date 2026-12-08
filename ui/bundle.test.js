@@ -192,7 +192,7 @@ function topBarHost(rt, respond) {
   const host = {
     React: rt.React,
     jsx: rt.jsx,
-    ui: { Alert: "Alert", Button: "Button" },
+    ui: { Alert: "Alert", Button: "Button", Action: "Action" },
     i18n: { t: (k) => k, useTranslation: () => ({ t: (k) => k }) },
     useSettingsSaveContributor() {},
     setIntegrationEnabled() {},
@@ -244,7 +244,7 @@ test("workspace chip hides when unbound and opens a filtered status popup", asyn
   rt.render(Chip, { slotProps: { workspaceId: "ws-2" } });
   await tick();
   const chip = rt.render(Chip, { slotProps: { workspaceId: "ws-2" } });
-  assert.equal(chip.props["aria-label"], "chipWorkspace");
+  assert.equal(chip.props.label, "chipWorkspace");
   chip.props.onClick();
   assert.equal(modals.length, 1);
 
@@ -280,7 +280,7 @@ test("task chip loads related memories only when its popup opens", async () => {
   rt.render(Chip, props);
   await tick();
   const chip = rt.render(Chip, props);
-  assert.equal(chip.props["aria-label"], "chipTask");
+  assert.equal(chip.props.label, "chipTask");
   assert.ok(calls.every(([, input]) => !input.body), "the chip itself never runs recall");
 
   chip.props.onClick();
@@ -369,11 +369,10 @@ test("polling is single-flight: a slow status call never overlaps the next one",
   assert.equal(peak, 1, "calls never overlap");
 });
 
-test("host Action gets the count as badge and health as tone, not a composite icon", async () => {
+test("chip gets the count as badge and health as tone", async () => {
   const rt = runtime();
   const failing = { bound: true, bank: "a-bank", enabled: true, scan_error: "viewer PAT expired", counts: { exported: 1, processing: 0, retrying: 0, attention: 0 }, problems: [], hidden: 0, more: 0 };
-  const { host, components } = topBarHost(rt, () => failing);
-  host.ui.Action = "Action";
+  const { components } = topBarHost(rt, () => failing);
   const Chip = components["main-top-bar"];
   rt.render(Chip, { slotProps: { workspaceId: "ws-a" } });
   await tick();

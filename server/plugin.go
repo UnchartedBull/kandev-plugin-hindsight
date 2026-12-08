@@ -100,12 +100,17 @@ func (p *hindsightPlugin) OnEvent(_ context.Context, event *pluginsdk.Event) err
 	eng := p.engine
 	p.mu.RUnlock()
 	if eng != nil && eng.bindings.enabledBank(event.WorkspaceID) != "" {
-		select {
-		case p.wake <- struct{}{}:
-		default:
-		}
+		p.poke()
 	}
 	return nil
+}
+
+/* poke wakes the scheduler without blocking; one pending wake-up covers any number of triggers. */
+func (p *hindsightPlugin) poke() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (p *hindsightPlugin) InvokeAgentTool(ctx context.Context, req *pluginsdk.AgentToolRequest) (*pluginsdk.AgentToolResult, error) {
@@ -143,7 +148,7 @@ func (p *hindsightPlugin) InvokeAgentTool(ctx context.Context, req *pluginsdk.Ag
 	if err != nil {
 		return nil, err
 	}
-	response, err := client.Recall(ctx, bank, recallRequest{Query: query, Budget: "low", MaxTokens: 2048, Types: []string{"world", "experience"}})
+	response, err := client.Recall(ctx, bank, query)
 	if err != nil {
 		return nil, err
 	}

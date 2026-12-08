@@ -23,15 +23,18 @@ type reconcileReply struct {
 	Retry bool `json:"retry"`
 }
 
+/* reconcileEndpoint is the plugin's own webhook; parseConfig has already vetted the Kandev URL. */
+func reconcileEndpoint(cfg config) string {
+	endpoint, _ := url.JoinPath(cfg.KandevURL, "api", "plugins", pluginID, "webhooks", "reconcile")
+	return endpoint
+}
+
 /*
 scheduleReconciliation drives each workspace through the authenticated webhook. Failures Kandev returns before the
 plugin's handler runs (expired PAT, wrong URL) are reported through noteScan, since the handler never sees them.
 */
 func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string, noteScan func(string, error)) error {
-	endpoint, err := url.JoinPath(cfg.KandevURL, "api", "plugins", pluginID, "webhooks", "reconcile")
-	if err != nil {
-		return errors.New("invalid Kandev reconciliation URL")
-	}
+	endpoint := reconcileEndpoint(cfg)
 	/* Outlives the handler's own deadline so a slow batch reports its result instead of a client timeout. */
 	client := &http.Client{Timeout: requestTimeout + 10*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var failures []error
@@ -62,16 +65,11 @@ func scheduleReconciliation(ctx context.Context, cfg config, workspaces []string
 				failures = append(failures, err)
 				break
 			}
-			decoder := json.NewDecoder(io.LimitReader(response.Body, 4097))
-			decoder.DisallowUnknownFields()
 			var reply struct {
 				More  *bool `json:"more"`
 				Retry *bool `json:"retry"`
 			}
-			err = decoder.Decode(&reply)
-			if err == nil && decoder.Decode(new(any)) != io.EOF {
-				err = errors.New("invalid reconciliation response trailer")
-			}
+			err = decodeStrict(io.LimitReader(response.Body, 4097), &reply)
 			response.Body.Close()
 			if err != nil || reply.More == nil || reply.Retry == nil {
 				if ctx.Err() != nil {
@@ -117,11 +115,7 @@ func newReconcileRequest(ctx context.Context, endpoint, pat string, body []byte)
 
 /* probeKandev proves the plugin can reach its own authenticated webhook with the configured PAT, without doing work. */
 func probeKandev(ctx context.Context, cfg config) error {
-	endpoint, err := url.JoinPath(cfg.KandevURL, "api", "plugins", pluginID, "webhooks", "reconcile")
-	if err != nil {
-		return errors.New("invalid Kandev URL")
-	}
-	req, err := newReconcileRequest(ctx, endpoint, cfg.KandevPAT, []byte(`{"probe":true}`))
+	req, err := newReconcileRequest(ctx, reconcileEndpoint(cfg), cfg.KandevPAT, []byte(`{"probe":true}`))
 	if err != nil {
 		return err
 	}
@@ -131,16 +125,10 @@ func probeKandev(ctx context.Context, cfg config) error {
 		return errors.New("Kandev is unreachable at the configured URL")
 	}
 	response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusNoContent:
-		return nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return errors.New("Kandev rejected the viewer PAT (or authentication needs one)")
-	case http.StatusNotFound:
-		return errors.New("the plugin webhook was not found; check the Kandev URL and proxy prefix")
-	default:
-		return fmt.Errorf("Kandev answered HTTP %d", response.StatusCode)
+	if response.StatusCode != http.StatusNoContent {
+		return webhookStatusError(response.StatusCode)
 	}
+	return nil
 }
 
 func (p *hindsightPlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookRequest) (*pluginsdk.WebhookResponse, error) {
@@ -157,12 +145,7 @@ func (p *hindsightPlugin) HandleWebhook(ctx context.Context, req *pluginsdk.Webh
 		Workspace string `json:"workspace_id"`
 		Probe     bool   `json:"probe"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(req.Body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		return &pluginsdk.WebhookResponse{Status: 400}, nil
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
+	if decodeStrict(bytes.NewReader(req.Body), &input) != nil {
 		return &pluginsdk.WebhookResponse{Status: 400}, nil
 	}
 	if input.Probe {

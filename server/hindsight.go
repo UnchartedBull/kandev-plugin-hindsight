@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ API contracts: vectorize-io/hindsight/hindsight-docs/static/openapi.json;
 	replay semantics: hindsight_api/engine/memory_engine.py _resolve_retain_replay.
 */
 type hindsightClient struct {
-	base           *url.URL
+	base           string
 	key            string
 	kandevPAT      string
 	http           *http.Client
@@ -34,29 +35,22 @@ type hindsightClient struct {
 /* errRetainRejected marks a payload Hindsight will never accept as-is, as opposed to an ambiguous failure. */
 var errRetainRejected = errors.New("Hindsight rejected the retain request")
 
-var _ memory = (*hindsightClient)(nil)
-
 var errOperationNotFound = errors.New("Hindsight operation not found")
 
+/* parseConfig has already vetted the URL and credentials. */
 func newHindsightClient(cfg config) (*hindsightClient, error) {
 	u, err := url.Parse(cfg.HindsightURL)
-	if err != nil || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(cfg.HindsightURL, "#") {
-		return nil, errors.New("invalid Hindsight URL: require an absolute URL without credentials, query, or fragment")
+	if err != nil {
+		return nil, errors.New("invalid Hindsight URL")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && plainHTTPAllowed(u, cfg)) {
-		return nil, errors.New("Hindsight requires HTTPS; HTTP to a non-loopback host requires allow_insecure_http")
-	}
-	if strings.ContainsAny(cfg.APIKey, "\r\n") {
-		return nil, errors.New("invalid Hindsight API key")
-	}
-	return &hindsightClient{base: u, key: cfg.APIKey, kandevPAT: cfg.KandevPAT, http: &http.Client{
+	return &hindsightClient{base: strings.TrimRight(u.String(), "/"), key: cfg.APIKey, kandevPAT: cfg.KandevPAT, http: &http.Client{
 		Timeout:       requestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") },
 	}}, nil
 }
 
 func (c *hindsightClient) endpoint(bank, suffix string) string {
-	return strings.TrimRight(c.base.String(), "/") + "/v1/default/banks/" + url.PathEscape(bank) + suffix
+	return c.base + "/v1/default/banks/" + url.PathEscape(bank) + suffix
 }
 
 func (c *hindsightClient) request(ctx context.Context, method, endpoint string, body, result any) error {
@@ -111,9 +105,6 @@ func (c *hindsightClient) Retain(ctx context.Context, bank string, doc document)
 	if strings.TrimSpace(bank) == "" || strings.TrimSpace(doc.ID) == "" || strings.TrimSpace(doc.Metadata["source_hash"]) == "" || !validOperationUUID(doc.OperationID) {
 		return "", fmt.Errorf("%w: missing bank, document ID, source_hash or operation UUID", errRetainRejected)
 	}
-	if len(doc.Content) > maxHindsightBody {
-		return "", fmt.Errorf("%w: document exceeds 16 MiB", errRetainRejected)
-	}
 	if err := c.VerifyReplaySupport(ctx); err != nil {
 		return "", err
 	}
@@ -144,43 +135,31 @@ func (c *hindsightClient) Retain(ctx context.Context, bank string, doc document)
 	return response.ID, nil
 }
 
-type hindsightOperation struct {
-	operation
-	Children []operation `json:"child_operations"`
-}
-
-func (c *hindsightClient) getOperation(ctx context.Context, bank, id string) (hindsightOperation, error) {
-	var response hindsightOperation
+func (c *hindsightClient) Operation(ctx context.Context, bank, id string) (operation, error) {
 	if strings.TrimSpace(bank) == "" || strings.TrimSpace(id) == "" {
-		return response, errors.New("operation requires bank and ID")
+		return operation{}, errors.New("operation requires bank and ID")
 	}
-	suffix := "/operations/" + url.PathEscape(id)
-	err := c.request(ctx, http.MethodGet, c.endpoint(bank, suffix), nil, &response)
+	var response struct {
+		operation
+		Children []operation `json:"child_operations"`
+	}
+	err := c.request(ctx, http.MethodGet, c.endpoint(bank, "/operations/"+url.PathEscape(id)), nil, &response)
 	/* Only a lookup miss means "never accepted"; a 404 from retain or recall (e.g. a missing bank) must surface as-is. */
 	if errors.Is(err, statusError(http.StatusNotFound)) {
-		return response, errOperationNotFound
+		return operation{}, errOperationNotFound
 	}
-	if err != nil {
-		return response, err
-	}
-	if response.ID != id {
-		return response, errors.New("Hindsight returned a different operation ID")
-	}
-	if response.Status == "not_found" {
-		return response, errOperationNotFound
-	}
-	switch response.Status {
-	case "pending", "processing", "completed", "failed", "cancelled":
-	default:
-		return response, errors.New("Hindsight returned an unknown operation status")
-	}
-	return response, nil
-}
-
-func (c *hindsightClient) Operation(ctx context.Context, bank, id string) (operation, error) {
-	response, err := c.getOperation(ctx, bank, id)
 	if err != nil {
 		return operation{}, err
+	}
+	if response.ID != id {
+		return operation{}, errors.New("Hindsight returned a different operation ID")
+	}
+	switch response.Status {
+	case "not_found":
+		return operation{}, errOperationNotFound
+	case "pending", "processing", "completed", "failed", "cancelled":
+	default:
+		return operation{}, errors.New("Hindsight returned an unknown operation status")
 	}
 	active := false
 	for _, child := range response.Children {
@@ -213,40 +192,39 @@ type bankInfo struct {
 	Alias string `json:"display_alias"`
 }
 
-/* Banks lists banks visible to the writer key matching q ("" for all); truncated means more exist than one page holds. */
-func (c *hindsightClient) Banks(ctx context.Context, q string) (banks []bankInfo, truncated bool, err error) {
-	var response struct {
-		Banks []bankInfo `json:"banks"`
-		Total int        `json:"total"`
-	}
-	query := url.Values{"limit": {"1000"}}
-	if q != "" {
-		query.Set("q", q)
-	}
-	endpoint := strings.TrimRight(c.base.String(), "/") + "/v1/default/banks?" + query.Encode()
-	if err := c.request(ctx, http.MethodGet, endpoint, nil, &response); err != nil {
+type bankPage struct {
+	Banks []bankInfo `json:"banks"`
+	Total int        `json:"total"`
+}
+
+func (c *hindsightClient) listBanks(ctx context.Context, query url.Values) (bankPage, error) {
+	query.Set("limit", "1000")
+	var page bankPage
+	err := c.request(ctx, http.MethodGet, c.base+"/v1/default/banks?"+query.Encode(), nil, &page)
+	return page, err
+}
+
+/* Banks lists banks visible to the writer key; truncated means more exist than one page holds. */
+func (c *hindsightClient) Banks(ctx context.Context) (banks []bankInfo, truncated bool, err error) {
+	page, err := c.listBanks(ctx, url.Values{})
+	if err != nil {
 		return nil, false, err
 	}
-	return response.Banks, response.Total > len(response.Banks), nil
+	return page.Banks, page.Total > len(page.Banks), nil
 }
 
 /* BankExists pages through every match for id; q also matches names, so the first page alone proves nothing. */
 func (c *hindsightClient) BankExists(ctx context.Context, id string) (bool, error) {
 	for offset := 0; ; {
-		var response struct {
-			Banks []bankInfo `json:"banks"`
-			Total int        `json:"total"`
-		}
-		query := url.Values{"q": {id}, "limit": {"1000"}, "offset": {strconv.Itoa(offset)}}
-		endpoint := strings.TrimRight(c.base.String(), "/") + "/v1/default/banks?" + query.Encode()
-		if err := c.request(ctx, http.MethodGet, endpoint, nil, &response); err != nil {
+		page, err := c.listBanks(ctx, url.Values{"q": {id}, "offset": {strconv.Itoa(offset)}})
+		if err != nil {
 			return false, err
 		}
-		if containsBank(response.Banks, id) {
+		if slices.ContainsFunc(page.Banks, func(b bankInfo) bool { return b.ID == id }) {
 			return true, nil
 		}
-		offset += len(response.Banks)
-		if len(response.Banks) == 0 || offset >= response.Total {
+		offset += len(page.Banks)
+		if len(page.Banks) == 0 || offset >= page.Total {
 			return false, nil
 		}
 	}
@@ -258,31 +236,19 @@ func (c *hindsightClient) CreateBank(ctx context.Context, id string) error {
 	return c.request(ctx, http.MethodPut, c.endpoint(id, ""), map[string]string{}, &response)
 }
 
+var operationUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 func validOperationUUID(id string) bool {
-	if len(id) != 36 {
-		return false
-	}
-	for i, ch := range id {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if ch != '-' {
-				return false
-			}
-		} else if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
-			return false
-		}
-	}
-	return id != "00000000-0000-0000-0000-000000000000"
+	return operationUUID.MatchString(id) && id != "00000000-0000-0000-0000-000000000000"
 }
 
-func (c *hindsightClient) Recall(ctx context.Context, bank string, req recallRequest) (recallResponse, error) {
+/* Recall uses the one budget every caller needs: low effort, 2,048 tokens, world facts and experiences. */
+func (c *hindsightClient) Recall(ctx context.Context, bank, query string) (recallResponse, error) {
 	var response recallResponse
-	if req.Budget == "" {
-		req.Budget = "mid"
-	}
-	if strings.TrimSpace(bank) == "" || strings.TrimSpace(req.Query) == "" || req.MaxTokens < 0 || (req.Budget != "low" && req.Budget != "mid" && req.Budget != "high") {
+	if strings.TrimSpace(bank) == "" || strings.TrimSpace(query) == "" {
 		return response, errors.New("invalid Hindsight recall request")
 	}
-	req.Query = sanitizeTextSecrets(req.Query, c.key, c.kandevPAT)
+	req := recallRequest{Query: sanitizeTextSecrets(query, c.key, c.kandevPAT), Budget: "low", MaxTokens: 2048, Types: []string{"world", "experience"}}
 	err := c.request(ctx, http.MethodPost, c.endpoint(bank, "/memories/recall"), req, &response)
 	return response, err
 }
@@ -309,8 +275,7 @@ func (c *hindsightClient) VerifyReplaySupport(ctx context.Context) error {
 			Schemas map[string]struct{ Properties map[string]json.RawMessage }
 		}
 	}
-	endpoint := strings.TrimRight(c.base.String(), "/") + "/openapi.json"
-	if err := c.request(ctx, http.MethodGet, endpoint, nil, &schema); err != nil {
+	if err := c.request(ctx, http.MethodGet, c.base+"/openapi.json", nil, &schema); err != nil {
 		return err
 	}
 	ref := schema.Paths["/v1/default/banks/{bank_id}/memories"].Post.RequestBody.Content["application/json"].Schema.Ref

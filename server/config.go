@@ -13,19 +13,27 @@ import (
 
 var identityPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+/* decodeStrict accepts exactly one JSON value without unknown fields. */
+func decodeStrict(r io.Reader, v any) error {
+	decoder := json.NewDecoder(r)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return errors.New("trailing JSON after the value")
+	}
+	return nil
+}
+
 func parseConfig(values map[string]any) (config, error) {
 	data, err := json.Marshal(values)
 	if err != nil {
 		return config{}, errors.New("invalid plugin configuration")
 	}
 	var cfg config
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := decodeStrict(bytes.NewReader(data), &cfg); err != nil {
 		return cfg, errors.New("invalid plugin configuration fields")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return cfg, errors.New("invalid plugin configuration trailer")
 	}
 	if strings.TrimSpace(cfg.APIKey) == "" || strings.ContainsAny(cfg.APIKey, "\r\n") {
 		return cfg, errors.New("api_key must be configured")

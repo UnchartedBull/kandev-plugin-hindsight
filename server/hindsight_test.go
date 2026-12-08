@@ -84,20 +84,6 @@ func TestHindsightRetainAndReplayContract(t *testing.T) {
 	}
 }
 
-func TestHindsightURLPolicy(t *testing.T) {
-	for _, address := range []string{"http://example.org", "ftp://example.org", "https://user:secret@example.org", "https://example.org?key=secret", "https://example.org?", "https://example.org#", "https://example.org#secret", "//example.org", "https:///missing", "https://%"} {
-		if _, err := newHindsightClient(config{HindsightURL: address}); err == nil {
-			t.Errorf("accepted unsafe URL %q", address)
-		}
-	}
-	if _, err := newHindsightClient(config{HindsightURL: "https://example.org/prefix"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := newHindsightClient(config{HindsightURL: "https://example.org", APIKey: "secret\r\nInjected: header"}); err == nil {
-		t.Fatal("accepted header injection")
-	}
-}
-
 func TestHindsightOperationStatusAndEscaping(t *testing.T) {
 	for _, tc := range []struct{ status, children, want string }{
 		{"pending", `[]`, "pending"}, {"completed", `[{"operation_id":"child","status":"failed","error_message":"server-secret"}]`, "failed"},
@@ -210,7 +196,7 @@ func TestHindsightRecallContractAndTLS(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 		}
-		if req.Query != "Which database was chosen? [REDACTED] [REDACTED]" || req.Budget != "mid" || req.MaxTokens != 1024 || strings.Join(req.Types, ",") != "world,experience" {
+		if req.Query != "Which database was chosen? [REDACTED] [REDACTED]" || req.Budget != "low" || req.MaxTokens != 2048 || strings.Join(req.Types, ",") != "world,experience" {
 			t.Error("lost recall options or leaked query credentials")
 		}
 		fmt.Fprint(w, `{"results":[{"id":"fact","text":"PostgreSQL","metadata":{"source_hash":"abc123"}}]}`)
@@ -221,7 +207,7 @@ func TestHindsightRecallContractAndTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.http.Transport = server.Client().Transport
-	response, err := client.Recall(context.Background(), "workspace", recallRequest{Query: "Which database was chosen? opaque-operator-credential opaque-viewer-credential", MaxTokens: 1024, Types: []string{"world", "experience"}})
+	response, err := client.Recall(context.Background(), "workspace", "Which database was chosen? opaque-operator-credential opaque-viewer-credential")
 	if err != nil || len(response.Results) != 1 || response.Results[0]["text"] != "PostgreSQL" {
 		t.Fatalf("recall=%#v err=%v", response, err)
 	}

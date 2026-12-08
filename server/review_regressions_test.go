@@ -195,7 +195,7 @@ func (h configHost) GetConfig(context.Context) (map[string]any, error) { return 
 func TestRepeatedSetHostReplacesLoopAndEngine(t *testing.T) {
 	t.Setenv("KANDEV_PLUGIN_DATA_DIR", t.TempDir())
 	_, _, source := sourceFixture(t)
-	host := configHost{fakeSourceHost: source, values: map[string]any{"instance_id": "instance", "kandev_url": "http://127.0.0.1:1", "hindsight_url": "http://127.0.0.1:1", "api_key": "key", "banks": map[string]any{"workspace": "bank"}, "allow_insecure_http": true, "interval_seconds": 3600}}
+	host := configHost{fakeSourceHost: source, values: map[string]any{"instance_id": "instance", "kandev_url": "http://127.0.0.1:1", "hindsight_url": "http://127.0.0.1:1", "api_key": "key", "allow_insecure_http": true, "interval_seconds": 3600}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := &hindsightPlugin{ctx: ctx, wake: make(chan struct{}, 1)}

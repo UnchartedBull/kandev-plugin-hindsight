@@ -54,12 +54,6 @@ jobs:
           go-version-file: plugin/go.mod
           cache-dependency-path: plugin/go.sum
 
-      - name: Build host binary
-        run: make build
-
-      - name: Build and verify host-only package
-        run: make package-host
-
       - name: Build and verify every declared platform
         id: package
         run: |

@@ -211,19 +211,13 @@ func sanitizeEvidenceValue(value any, secrets []string) any {
 	}
 }
 
-// redactLiteral also covers the operator's configured credential even when its
-// format is unknown to the fixed patterns. Never put it in returned errors.
-func redactLiteral(text, secret string) string {
-	if secret == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, secret, redacted)
-}
-
+/* The literal pass also covers the operator's configured credentials when their format is unknown to the fixed patterns. */
 func sanitizeTextSecrets(text string, secrets ...string) string {
 	text = sanitizeText(text)
 	for _, secret := range secrets {
-		text = redactLiteral(text, secret)
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, redacted)
+		}
 	}
 	return text
 }
