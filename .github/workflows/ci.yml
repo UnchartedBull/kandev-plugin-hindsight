@@ -3,12 +3,18 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+  # Release runs the same checks and package on main before it publishes.
+  workflow_call:
+    outputs:
+      file:
+        value: ${{ jobs.package.outputs.file }}
+      tag:
+        value: ${{ jobs.package.outputs.tag }}
 
+# A fixed group: inside a called workflow, github.workflow names the caller and would collide with its group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -17,30 +23,72 @@ jobs:
   verify:
     name: Format, vet, test, and check SDK
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: plugin
     steps:
       - name: Check out plugin
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
-          path: plugin
           persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: plugin/go.mod
-          cache-dependency-path: plugin/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
 
-      - name: Check SDK compatibility
-        run: make sdk-check
+      - name: Run checks
+        run: make check
 
-      - name: Check formatting
-        run: make check-format
+  package:
+    name: Build and verify plugin package
+    runs-on: ubuntu-latest
+    outputs:
+      file: ${{ steps.package.outputs.file }}
+      tag: ${{ steps.package.outputs.tag }}
+    env:
+      KANDEV_TOOLING: ${{ github.workspace }}/.build/kandev-tooling
+    steps:
+      - name: Check out plugin
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
 
-      - name: Vet backend
-        run: make vet
+      - name: Read pinned packaging tooling revision
+        id: tooling
+        run: |
+          set -euo pipefail
+          tooling_ref="$(cat .kandev-tooling-ref)"
+          [[ "$tooling_ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$tooling_ref" >> "$GITHUB_OUTPUT"
 
-      - name: Test backend and package verifiers
-        run: make test
+      - name: Check out backend packaging tooling
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: kdlbs/kandev
+          path: .build/kandev-tooling
+          ref: ${{ steps.tooling.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            apps/backend
+            pluginsdk
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Build and verify every declared platform
+        id: package
+        run: |
+          set -euo pipefail
+          make package
+          echo "file=$(make -s package-file)" >> "$GITHUB_OUTPUT"
+          echo "tag=v$(make -s version)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload installable package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kandev-plugin-hindsight
+          path: ${{ steps.package.outputs.file }}
+          if-no-files-found: error
+          compression-level: 0
